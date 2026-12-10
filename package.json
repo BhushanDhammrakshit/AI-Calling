@@ -1,0 +1,21 @@
+{
+  "name": "ai-calling-saas",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "npm run build -w @ai-calling/api && npm run build -w @ai-calling/web && npm run build -w @ai-calling/worker",
+    "test": "npm run test -w @ai-calling/api",
+    "dev": "docker compose up --build",
+    "dev:api": "npm run start:dev -w @ai-calling/api",
+    "dev:web": "npm run dev -w @ai-calling/web",
+    "dev:worker": "npm run start:dev -w @ai-calling/worker",
+    "prisma:generate": "npm run prisma:generate -w @ai-calling/api",
+    "prisma:migrate": "npm run prisma:migrate -w @ai-calling/api"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

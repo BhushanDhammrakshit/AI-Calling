@@ -1,0 +1,123 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum TenantStatus {
+  ACTIVE
+  SUSPENDED
+  ARCHIVED
+}
+
+enum UserStatus {
+  ACTIVE
+  INVITED
+  SUSPENDED
+  DELETED
+}
+
+enum CustomerPaymentStatus {
+  PENDING
+  PROMISE_TO_PAY
+  PAID
+  AWAITING_VERIFICATION
+  DISPUTED
+  REFUSED
+}
+
+model Tenant {
+  id        String       @id @default(cuid())
+  name      String
+  slug      String       @unique
+  status    TenantStatus @default(ACTIVE)
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+  users     User[]
+  customers Customer[]
+}
+
+model Permission {
+  id    String @id @default(cuid())
+  key   String @unique
+  roles RolePermission[]
+}
+
+model Role {
+  id          String           @id @default(cuid())
+  name        String           @unique
+  permissions RolePermission[]
+  users       User[]
+}
+
+model RolePermission {
+  roleId       String
+  permissionId String
+  role         Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+  @@id([roleId, permissionId])
+}
+
+model User {
+  id                    String    @id @default(cuid())
+  tenantId              String
+  tenant                Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  roleId                String
+  role                  Role      @relation(fields: [roleId], references: [id])
+  name                  String
+  email                 String
+  mobileNumber          String?
+  passwordHash          String
+  status                UserStatus @default(ACTIVE)
+  emailVerifiedAt       DateTime?
+  passwordResetTokenHash String?
+  passwordResetExpiresAt DateTime?
+  refreshTokens         RefreshToken[]
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+  deletedAt             DateTime?
+  @@unique([tenantId, email])
+  @@index([tenantId])
+}
+
+model RefreshToken {
+  id        String   @id @default(cuid())
+  tenantId  String
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String   @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  replacedById String?
+  createdAt DateTime @default(now())
+  @@index([tenantId, userId])
+  @@index([expiresAt])
+}
+
+model Customer {
+  id               String                @id @default(cuid())
+  tenantId         String
+  tenant           Tenant                @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  customerName     String
+  mobileNumber     String
+  email            String?
+  preferredLanguage String?
+  contractNumber   String?
+  contractAmount   Decimal?              @db.Decimal(14, 2)
+  pendingAmount    Decimal?              @db.Decimal(14, 2)
+  dueDate          DateTime?
+  paymentStatus    CustomerPaymentStatus @default(PENDING)
+  lastCallDate     DateTime?
+  nextFollowUpDate DateTime?
+  customerNotes    String?
+  consentStatus    String?
+  archivedAt       DateTime?
+  createdAt        DateTime              @default(now())
+  updatedAt        DateTime              @updatedAt
+  @@index([tenantId])
+  @@index([tenantId, mobileNumber])
+  @@index([tenantId, paymentStatus])
+}
