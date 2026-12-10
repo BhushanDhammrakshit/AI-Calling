@@ -8,6 +8,7 @@ import { createHash, randomBytes } from 'crypto';
 import * as argon2 from 'argon2';
 import { PrismaService } from '../prisma/prisma.service';
 import { RegisterDto } from './dto/register.dto';
+import { AcceptInvitationDto } from './dto/accept-invitation.dto';
 import { AuthenticatedPrincipal } from '../tenants/tenant-context.service';
 
 export interface Tokens {
@@ -25,6 +26,11 @@ export class AuthService {
 
   async register(dto: RegisterDto): Promise<Tokens & { tenantId: string }> {
     const normalizedEmail = dto.email.trim().toLowerCase();
+    const existingUser = await this.prisma.user.findFirst({
+      where: { email: normalizedEmail, deletedAt: null },
+      select: { id: true },
+    });
+    if (existingUser) throw new ConflictException('An account with this email already exists');
     const passwordHash = await argon2.hash(dto.password, { type: argon2.argon2id });
 
     const baseSlug =
@@ -36,7 +42,13 @@ export class AuthService {
 
     const result = await this.prisma.$transaction(async (tx) => {
       const tenant = await tx.tenant.create({
-        data: { name: dto.businessName, slug },
+        data: {
+          name: dto.businessName,
+          slug,
+          businessType: dto.businessType,
+          country: dto.country,
+          preferredLanguage: dto.preferredLanguage,
+        },
       });
       const ownerRole =
         (await tx.role.findUnique({ where: { name: 'Business Owner' } })) ??
@@ -63,6 +75,54 @@ export class AuthService {
         permissions: ['customers:*', 'agents:*', 'campaigns:*', 'calls:*', 'billing:*'],
       })),
     };
+  }
+
+  async acceptInvitation(dto: AcceptInvitationDto): Promise<Tokens> {
+    const tokenHash = this.hashToken(dto.token);
+    const now = new Date();
+    const invitation = await this.prisma.teamInvitation.findUnique({
+      where: { tokenHash },
+      include: { role: true },
+    });
+    if (!invitation || invitation.acceptedAt || invitation.expiresAt <= now) {
+      throw new UnauthorizedException('Invitation is invalid or expired');
+    }
+
+    const existingUser = await this.prisma.user.findFirst({
+      where: { email: invitation.email, deletedAt: null },
+      select: { id: true },
+    });
+    if (existingUser) throw new ConflictException('An account with this email already exists');
+
+    const passwordHash = await argon2.hash(dto.password, { type: argon2.argon2id });
+    const user = await this.prisma.$transaction(async (tx) => {
+      const claimed = await tx.teamInvitation.updateMany({
+        where: { id: invitation.id, acceptedAt: null, expiresAt: { gt: now } },
+        data: { acceptedAt: now },
+      });
+      if (claimed.count !== 1) throw new UnauthorizedException('Invitation is invalid or expired');
+      return tx.user.create({
+        data: {
+          tenantId: invitation.tenantId,
+          roleId: invitation.roleId,
+          name: invitation.name,
+          email: invitation.email,
+          mobileNumber: invitation.mobileNumber,
+          passwordHash,
+        },
+      });
+    });
+
+    const permissions = await this.prisma.permission.findMany({
+      where: { roles: { some: { roleId: invitation.roleId } } },
+      select: { key: true },
+    });
+    return this.issueTokens({
+      sub: user.id,
+      tenantId: user.tenantId,
+      role: invitation.role.name,
+      permissions: permissions.map((permission) => permission.key),
+    });
   }
 
   async login(email: string, password: string): Promise<Tokens> {

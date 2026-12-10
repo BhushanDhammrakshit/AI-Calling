@@ -51,6 +51,8 @@ services:
     environment:
       DATABASE_URL: postgresql://ai_calling:ai_calling@postgres:5432/ai_calling
       REDIS_URL: redis://redis:6379
+    ports:
+      - "3002:3002"
     depends_on:
       postgres:
         condition: service_healthy
@@ -62,7 +64,7 @@ services:
       context: .
       dockerfile: apps/web/Dockerfile
     ports:
-      - "5173:5173"
+      - "5173:80"
     environment:
       VITE_API_URL: http://localhost:3001/api
 

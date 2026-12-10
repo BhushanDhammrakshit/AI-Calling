@@ -4,6 +4,7 @@ import { Request } from 'express';
 import { AuthenticatedPrincipal } from '../tenants/tenant-context.service';
 import { CustomersService } from './customers.service';
 import { CreateCustomerDto } from './dto/create-customer.dto';
+import { ImportCustomersDto } from './dto/import-customers.dto';
 import { ListCustomersDto } from './dto/list-customers.dto';
 
 interface AuthenticatedRequest extends Request {
@@ -29,6 +30,11 @@ export class CustomersController {
   @Post()
   create(@Req() req: AuthenticatedRequest, @Body() dto: CreateCustomerDto) {
     return this.customers.create(req.user.tenantId, dto);
+  }
+
+  @Post('import')
+  import(@Req() req: AuthenticatedRequest, @Body() dto: ImportCustomersDto) {
+    return this.customers.import(req.user.tenantId, dto.customers);
   }
 
   @Put(':id')

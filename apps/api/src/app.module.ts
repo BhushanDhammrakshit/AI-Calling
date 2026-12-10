@@ -7,6 +7,11 @@ import { DashboardModule } from './dashboard/dashboard.module';
 import { PrismaModule } from './prisma/prisma.module';
 import { TenantsModule } from './tenants/tenants.module';
 import { JwtAuthGuard } from './auth/jwt-auth.guard';
+import { CampaignsModule } from './campaigns/campaigns.module';
+import { CallsModule } from './calls/calls.module';
+import { ProvidersModule } from './providers/providers.module';
+import { OperationsModule } from './operations/operations.module';
+import { TeamModule } from './team/team.module';
 
 @Module({
   imports: [
@@ -16,6 +21,11 @@ import { JwtAuthGuard } from './auth/jwt-auth.guard';
     AuthModule,
     CustomersModule,
     DashboardModule,
+    CampaignsModule,
+    CallsModule,
+    ProvidersModule,
+    OperationsModule,
+    TeamModule,
   ],
   providers: [
     { provide: APP_GUARD, useClass: ThrottlerGuard },

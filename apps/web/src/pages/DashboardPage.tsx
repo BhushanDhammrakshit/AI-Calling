@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
+import { Link } from 'react-router-dom';
 import { apiRequest } from '../lib/api';
 
 interface DashboardSummary {
@@ -16,8 +17,6 @@ interface DashboardSummary {
   monthlyUsage: number;
 }
 
-const navigation = ['Dashboard', 'Customers', 'Customer Imports', 'AI Voice Agents', 'Campaigns', 'Call History', 'Payment Commitments', 'Follow-ups', 'Reports', 'Team Members', 'Subscription & Billing', 'Settings'];
-
 export default function DashboardPage() {
   const { data, isLoading, error } = useQuery({
     queryKey: ['dashboard-summary'],
@@ -32,9 +31,12 @@ export default function DashboardPage() {
           <div><p className="font-semibold">AI Calling</p><p className="text-xs text-slate-400">Business workspace</p></div>
         </div>
         <nav className="mt-8 grid grid-cols-2 gap-1 lg:grid-cols-1">
-          {navigation.map((item) => (
-            <button key={item} className={`rounded-lg px-3 py-2 text-left text-sm ${item === 'Dashboard' ? 'bg-brand-600 text-white' : 'text-slate-300 hover:bg-slate-900'}`}>{item}</button>
-          ))}
+          <Link className="rounded-lg bg-brand-600 px-3 py-2 text-left text-sm text-white" to="/dashboard">Dashboard</Link>
+          <Link className="rounded-lg px-3 py-2 text-left text-sm text-slate-300 hover:bg-slate-900" to="/customers">Customers</Link>
+          <Link className="rounded-lg px-3 py-2 text-left text-sm text-slate-300 hover:bg-slate-900" to="/campaigns">Campaigns</Link>
+          <Link className="rounded-lg px-3 py-2 text-left text-sm text-slate-300 hover:bg-slate-900" to="/calls">Call history</Link>
+          <Link className="rounded-lg px-3 py-2 text-left text-sm text-slate-300 hover:bg-slate-900" to="/operations">Follow-ups & payments</Link>
+          <Link className="rounded-lg px-3 py-2 text-left text-sm text-slate-300 hover:bg-slate-900" to="/team">Team</Link>
         </nav>
       </aside>
       <section className="flex-1 p-4 md:p-8">

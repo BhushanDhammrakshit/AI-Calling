@@ -6,6 +6,7 @@ import { LoginDto } from './dto/login.dto';
 import { RefreshDto } from './dto/refresh.dto';
 import { RegisterDto } from './dto/register.dto';
 import { Public } from './public.decorator';
+import { AcceptInvitationDto } from './dto/accept-invitation.dto';
 
 @ApiTags('Authentication')
 @Controller('auth')
@@ -16,6 +17,12 @@ export class AuthController {
   @Post('register')
   register(@Body() dto: RegisterDto): Promise<Tokens & { tenantId: string }> {
     return this.authService.register(dto);
+  }
+
+  @Public()
+  @Post('accept-invitation')
+  acceptInvitation(@Body() dto: AcceptInvitationDto): Promise<Tokens> {
+    return this.authService.acceptInvitation(dto);
   }
 
   @Public()

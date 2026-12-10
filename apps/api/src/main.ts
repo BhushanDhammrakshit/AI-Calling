@@ -1,7 +1,19 @@
 import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import { config } from 'dotenv';
+import { existsSync } from 'fs';
+import { resolve } from 'path';
 import { AppModule } from './app.module';
+
+const envPath = [
+  resolve(process.cwd(), '.env'),
+  resolve(process.cwd(), '..', '..', '.env'),
+].find(existsSync);
+
+if (envPath) {
+  config({ path: envPath });
+}
 
 async function bootstrap(): Promise<void> {
   const app = await NestFactory.create(AppModule);

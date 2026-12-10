@@ -14,21 +14,42 @@ Production-oriented monorepo for a multi-tenant AI voice calling platform.
 - Redis and BullMQ worker foundation
 - Docker Compose development environment
 
-## Run locally
+## Run locally with Docker
 
-1. Copy `.env.example` to `.env` and replace JWT secrets.
+1. Copy `.env.example` to `.env` and replace the JWT secrets with unique random values.
+2. Start the app: `docker compose up --build`
+3. Open `http://localhost:5173/register` and create the first Business Owner account.
+
+The API container applies pending migrations and seeds the built-in roles at startup. PostgreSQL data is kept in the `postgres-data` volume.
+
+## Run services separately
+
+1. Copy `.env.example` to `.env` and replace the JWT secrets.
 2. Install dependencies: `npm install`
 3. Start infrastructure: `docker compose up postgres redis`
-4. Generate Prisma client: `npm run prisma:generate`
-5. Create the database migration: `npm run prisma:migrate`
+4. Generate the Prisma client: `npm run prisma:generate`
+5. Apply migrations: `npm run prisma:migrate`
 6. Seed roles and permissions: `npm run prisma:seed -w @ai-calling/api`
-7. Start the API: `npm run dev:api`
-8. Start the frontend: `npm run dev:web`
-9. Optionally start the worker: `npm run dev:worker`
+7. Start the API, frontend, and worker in separate terminals with `npm run dev:api`, `npm run dev:web`, and `npm run dev:worker`.
 
 API documentation: `http://localhost:3001/docs`
 
 Frontend: `http://localhost:5173`
+
+## MVP workflows
+
+- Register and sign in at `/register` and `/login`.
+- Add customers or import a CSV (required headers: `customerName,mobileNumber`; optional headers: `email,preferredLanguage,contractNumber,pendingAmount,dueDate,consentStatus,consentSource`). Consent defaults to unverified. A consent source is required to mark a customer as consented.
+- Create a draft campaign and manually start it. Only customers with recorded consent who have not opted out are eligible.
+- View call history, record follow-ups and payment commitments, and invite workspace users from Team. Invitations are one-time links that expire after 24 hours; email delivery is not configured, so share them through a trusted channel.
+
+## Exotel and Sarvam setup
+
+Real calling is disabled until the Exotel and Sarvam values in `.env.example` are configured. Exotel requires an account, API key/token, and ExoPhone caller ID. Sarvam requires an API subscription key. Do not paste secrets into source files or chat.
+
+Exotel must be able to reach both public endpoints: `AGENTSTREAM_PUBLIC_URL` must be a public `wss://` URL forwarding to worker port `3002`, and `API_PUBLIC_URL` must be a public `https://` URL forwarding to API port `3001`. A local Docker port is not public; use a trusted TLS tunnel or deployment proxy for provider testing. Set `WEB_PUBLIC_URL` to the address where invitees can reach the frontend.
+
+Campaigns can only be started manually on weekdays from 9:00 AM to 6:00 PM India time. Call recording is disabled; audio is streamed for live conversation and transcripts are not stored. The app enforces its own recorded-consent and opt-out flags, but does not check telecom DND registries or verify provider/regulatory registrations. Confirm the applicable consent, DND, telecom, and privacy requirements before making real calls.
 
 ## Environment variables
 
@@ -43,6 +64,13 @@ Frontend: `http://localhost:5173`
 | `CORS_ORIGIN` | Comma-separated frontend origins |
 | `PORT` | API port |
 | `VITE_API_URL` | Browser-visible API base URL |
+| `API_PUBLIC_URL` | Public HTTPS API URL used for Exotel callbacks |
+| `WEB_PUBLIC_URL` | Frontend URL used to construct team invitations |
+| `EXOTEL_ACCOUNT_SID`, `EXOTEL_API_KEY`, `EXOTEL_API_TOKEN` | Exotel account credentials |
+| `EXOTEL_CALLER_ID`, `EXOTEL_HOST` | ExoPhone caller ID and account region (`api.in.exotel.com` or `api.exotel.com`) |
+| `EXOTEL_CALLBACK_SECRET` | Random secret used to sign call-status callback URLs |
+| `AGENTSTREAM_PUBLIC_URL`, `AGENTSTREAM_SECRET` | Public AgentStream WSS endpoint and signing secret |
+| `SARVAM_API_KEY` | Sarvam subscription key for live speech and chat |
 
 Never commit `.env` or real credentials. Production deployments should use Azure Key Vault.
 

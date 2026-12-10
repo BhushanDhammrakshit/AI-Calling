@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { TenantAwarePrisma } from '../tenants/tenant-aware.service';
 import { CreateCustomerDto } from './dto/create-customer.dto';
@@ -55,7 +55,28 @@ export class CustomersService {
       paymentStatus: dto.paymentStatus,
       customerNotes: dto.customerNotes,
       consentStatus: dto.consentStatus,
+      ...this.consentFields(dto),
     });
+  }
+
+  async import(tenantId: string, customers: CreateCustomerDto[]) {
+    const result = await this.tenantPrisma.customers(tenantId).createMany(
+      customers.map((dto) => ({
+        customerName: dto.customerName,
+        mobileNumber: dto.mobileNumber,
+        email: dto.email,
+        preferredLanguage: dto.preferredLanguage,
+        contractNumber: dto.contractNumber,
+        contractAmount: dto.contractAmount,
+        pendingAmount: dto.pendingAmount,
+        dueDate: dto.dueDate ? new Date(dto.dueDate) : undefined,
+        paymentStatus: dto.paymentStatus,
+        customerNotes: dto.customerNotes,
+        consentStatus: dto.consentStatus,
+        ...this.consentFields(dto),
+      })),
+    );
+    return { imported: result.count };
   }
 
   async update(tenantId: string, id: string, dto: CreateCustomerDto) {
@@ -71,6 +92,7 @@ export class CustomersService {
       paymentStatus: dto.paymentStatus,
       customerNotes: dto.customerNotes,
       consentStatus: dto.consentStatus,
+      ...this.consentFields(dto),
     });
     if (!customer) throw new NotFoundException('Customer not found');
     return customer;
@@ -80,5 +102,24 @@ export class CustomersService {
     const result = await this.tenantPrisma.customers(tenantId).archive(id);
     if (result.count !== 1) throw new NotFoundException('Customer not found');
     return { archived: true };
+  }
+
+  private consentFields(dto: CreateCustomerDto) {
+    if (dto.consentStatus === undefined) return {};
+    if (dto.consentStatus === 'CONSENTED') {
+      if (!dto.consentSource?.trim()) {
+        throw new BadRequestException('A consent source is required when marking a customer as consented');
+      }
+      return {
+        consentRecordedAt: new Date(),
+        consentSource: dto.consentSource.trim(),
+        optedOutAt: null,
+      };
+    }
+    return {
+      consentRecordedAt: null,
+      consentSource: null,
+      optedOutAt: dto.consentStatus === 'OPTED_OUT' ? new Date() : null,
+    };
   }
 }

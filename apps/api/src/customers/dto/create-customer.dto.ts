@@ -59,6 +59,12 @@ export class CreateCustomerDto {
 
   @ApiPropertyOptional()
   @IsOptional()
-  @IsString()
+  @IsIn(['UNVERIFIED', 'CONSENTED', 'OPTED_OUT'])
   consentStatus?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  consentSource?: string;
 }

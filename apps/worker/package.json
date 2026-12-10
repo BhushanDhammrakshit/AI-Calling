@@ -8,11 +8,14 @@
     "start:dev": "tsx watch src/main.ts"
   },
   "dependencies": {
+    "@prisma/client": "^6.16.2",
     "bullmq": "^5.58.7",
-    "ioredis": "^5.7.0"
+    "ioredis": "^5.7.0",
+    "ws": "^8.18.3"
   },
   "devDependencies": {
     "@types/node": "^24.5.2",
+    "@types/ws": "^8.18.2",
     "tsx": "^4.20.5",
     "typescript": "^5.9.2"
   }

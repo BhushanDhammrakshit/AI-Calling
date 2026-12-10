@@ -10,6 +10,7 @@ describe('TenantAwarePrisma', () => {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
         count: jest.fn().mockResolvedValue(0),
         create: jest.fn(),
+        createMany: jest.fn().mockResolvedValue({ count: 2 }),
         update: jest.fn(),
       },
     };
@@ -20,6 +21,7 @@ describe('TenantAwarePrisma', () => {
     await service.findMany({ where: { customerName: 'ACME' } });
     await service.findUnique('customer-b');
     await service.archive('customer-b');
+    await service.createMany([{ customerName: 'First', mobileNumber: '+919876543210' }]);
 
     expect(mockPrisma.customer.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -32,6 +34,9 @@ describe('TenantAwarePrisma', () => {
     expect(mockPrisma.customer.updateMany).toHaveBeenCalledWith({
       where: { id: 'customer-b', tenantId: 'tenant-a', archivedAt: null },
       data: expect.objectContaining({ archivedAt: expect.any(Date) }),
+    });
+    expect(mockPrisma.customer.createMany).toHaveBeenCalledWith({
+      data: [{ customerName: 'First', mobileNumber: '+919876543210', tenantId: 'tenant-a' }],
     });
   });
 });

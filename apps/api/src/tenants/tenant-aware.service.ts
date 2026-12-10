@@ -22,6 +22,10 @@ export class TenantAwarePrisma {
         this.prisma.customer.findFirst({ where: { id, tenantId, archivedAt: null } }),
       create: (data: Omit<Prisma.CustomerUncheckedCreateInput, 'tenantId'>) =>
         this.prisma.customer.create({ data: { ...data, tenantId } }),
+      createMany: (data: Omit<Prisma.CustomerCreateManyInput, 'tenantId'>[]) =>
+        this.prisma.customer.createMany({
+          data: data.map((customer) => ({ ...customer, tenantId })),
+        }),
       update: async (id: string, data: Parameters<typeof this.prisma.customer.update>[0]['data']) =>
         this.prisma.customer.updateMany({
           where: { id, tenantId, archivedAt: null },

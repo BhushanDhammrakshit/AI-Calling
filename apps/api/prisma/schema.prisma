@@ -29,20 +29,61 @@ enum CustomerPaymentStatus {
   REFUSED
 }
 
+enum CampaignStatus {
+  DRAFT
+  RUNNING
+  PAUSED
+  COMPLETED
+  CANCELLED
+}
+
+enum CallStatus {
+  QUEUED
+  INITIATED
+  RINGING
+  IN_PROGRESS
+  COMPLETED
+  FAILED
+  BUSY
+  NO_ANSWER
+  CANCELLED
+}
+
+enum FollowUpStatus {
+  PENDING
+  COMPLETED
+  CANCELLED
+}
+
+enum CommitmentStatus {
+  PENDING
+  PAID
+  MISSED
+  CANCELLED
+}
+
 model Tenant {
-  id        String       @id @default(cuid())
-  name      String
-  slug      String       @unique
-  status    TenantStatus @default(ACTIVE)
-  createdAt DateTime     @default(now())
-  updatedAt DateTime     @updatedAt
-  users     User[]
-  customers Customer[]
+  id                String              @id @default(cuid())
+  name              String
+  slug              String              @unique
+  businessType      String              @default("Other")
+  country           String              @default("India")
+  preferredLanguage String              @default("English")
+  status            TenantStatus        @default(ACTIVE)
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+  users             User[]
+  customers         Customer[]
+  campaigns         Campaign[]
+  calls             Call[]
+  followUps         FollowUp[]
+  commitments       PaymentCommitment[]
+  invitations       TeamInvitation[]
 }
 
 model Permission {
-  id    String @id @default(cuid())
-  key   String @unique
+  id    String           @id @default(cuid())
+  key   String           @unique
   roles RolePermission[]
 }
 
@@ -51,6 +92,7 @@ model Role {
   name        String           @unique
   permissions RolePermission[]
   users       User[]
+  invitations TeamInvitation[]
 }
 
 model RolePermission {
@@ -58,66 +100,168 @@ model RolePermission {
   permissionId String
   role         Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
   permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
   @@id([roleId, permissionId])
 }
 
 model User {
-  id                    String    @id @default(cuid())
-  tenantId              String
-  tenant                Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  roleId                String
-  role                  Role      @relation(fields: [roleId], references: [id])
-  name                  String
-  email                 String
-  mobileNumber          String?
-  passwordHash          String
-  status                UserStatus @default(ACTIVE)
-  emailVerifiedAt       DateTime?
+  id                     String         @id @default(cuid())
+  tenantId               String
+  tenant                 Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  roleId                 String
+  role                   Role           @relation(fields: [roleId], references: [id])
+  name                   String
+  email                  String
+  mobileNumber           String?
+  passwordHash           String
+  status                 UserStatus     @default(ACTIVE)
+  emailVerifiedAt        DateTime?
   passwordResetTokenHash String?
   passwordResetExpiresAt DateTime?
-  refreshTokens         RefreshToken[]
-  createdAt             DateTime  @default(now())
-  updatedAt             DateTime  @updatedAt
-  deletedAt             DateTime?
+  refreshTokens          RefreshToken[]
+  createdAt              DateTime       @default(now())
+  updatedAt              DateTime       @updatedAt
+  deletedAt              DateTime?
+
   @@unique([tenantId, email])
   @@index([tenantId])
 }
 
 model RefreshToken {
-  id        String   @id @default(cuid())
-  tenantId  String
-  userId    String
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  tokenHash String   @unique
-  expiresAt DateTime
-  revokedAt DateTime?
+  id           String    @id @default(cuid())
+  tenantId     String
+  userId       String
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash    String    @unique
+  expiresAt    DateTime
+  revokedAt    DateTime?
   replacedById String?
-  createdAt DateTime @default(now())
+  createdAt    DateTime  @default(now())
+
   @@index([tenantId, userId])
   @@index([expiresAt])
 }
 
 model Customer {
-  id               String                @id @default(cuid())
-  tenantId         String
-  tenant           Tenant                @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  customerName     String
-  mobileNumber     String
-  email            String?
+  id                String                @id @default(cuid())
+  tenantId          String
+  tenant            Tenant                @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  customerName      String
+  mobileNumber      String
+  email             String?
   preferredLanguage String?
-  contractNumber   String?
-  contractAmount   Decimal?              @db.Decimal(14, 2)
-  pendingAmount    Decimal?              @db.Decimal(14, 2)
-  dueDate          DateTime?
-  paymentStatus    CustomerPaymentStatus @default(PENDING)
-  lastCallDate     DateTime?
-  nextFollowUpDate DateTime?
-  customerNotes    String?
-  consentStatus    String?
-  archivedAt       DateTime?
-  createdAt        DateTime              @default(now())
-  updatedAt        DateTime              @updatedAt
+  contractNumber    String?
+  contractAmount    Decimal?              @db.Decimal(14, 2)
+  pendingAmount     Decimal?              @db.Decimal(14, 2)
+  dueDate           DateTime?
+  paymentStatus     CustomerPaymentStatus @default(PENDING)
+  lastCallDate      DateTime?
+  nextFollowUpDate  DateTime?
+  customerNotes     String?
+  consentStatus     String?
+  consentRecordedAt DateTime?
+  consentSource     String?
+  optedOutAt        DateTime?
+  archivedAt        DateTime?
+  createdAt         DateTime              @default(now())
+  updatedAt         DateTime              @updatedAt
+  calls             Call[]
+  followUps         FollowUp[]
+  commitments       PaymentCommitment[]
+
   @@index([tenantId])
   @@index([tenantId, mobileNumber])
   @@index([tenantId, paymentStatus])
+}
+
+model Campaign {
+  id        String         @id @default(cuid())
+  tenantId  String
+  tenant    Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  name      String
+  script    String         @db.Text
+  language  String
+  status    CampaignStatus @default(DRAFT)
+  createdAt DateTime       @default(now())
+  updatedAt DateTime       @updatedAt
+  calls     Call[]
+
+  @@index([tenantId, status])
+}
+
+model Call {
+  id              String              @id @default(cuid())
+  tenantId        String
+  tenant          Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  customerId      String
+  customer        Customer            @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  campaignId      String?
+  campaign        Campaign?           @relation(fields: [campaignId], references: [id], onDelete: SetNull)
+  providerCallId  String?             @unique
+  status          CallStatus          @default(QUEUED)
+  outcome         String?
+  attempt         Int                 @default(1)
+  initiatedAt     DateTime?
+  startedAt       DateTime?
+  endedAt         DateTime?
+  durationSeconds Int?
+  createdAt       DateTime            @default(now())
+  followUps       FollowUp[]
+  commitments     PaymentCommitment[]
+
+  @@index([tenantId, createdAt])
+  @@index([tenantId, status])
+  @@index([tenantId, customerId])
+}
+
+model FollowUp {
+  id         String         @id @default(cuid())
+  tenantId   String
+  tenant     Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  customerId String
+  customer   Customer       @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  callId     String?
+  call       Call?          @relation(fields: [callId], references: [id], onDelete: SetNull)
+  dueAt      DateTime
+  note       String?
+  status     FollowUpStatus @default(PENDING)
+  createdAt  DateTime       @default(now())
+
+  @@index([tenantId, dueAt, status])
+  @@index([tenantId, customerId])
+}
+
+model PaymentCommitment {
+  id         String           @id @default(cuid())
+  tenantId   String
+  tenant     Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  customerId String
+  customer   Customer         @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  callId     String?
+  call       Call?            @relation(fields: [callId], references: [id], onDelete: SetNull)
+  amount     Decimal          @db.Decimal(14, 2)
+  promisedAt DateTime
+  status     CommitmentStatus @default(PENDING)
+  createdAt  DateTime         @default(now())
+
+  @@index([tenantId, promisedAt, status])
+  @@index([tenantId, customerId])
+}
+
+model TeamInvitation {
+  id           String    @id @default(cuid())
+  tenantId     String
+  tenant       Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  roleId       String
+  role         Role      @relation(fields: [roleId], references: [id])
+  email        String
+  name         String
+  mobileNumber String?
+  tokenHash    String    @unique
+  expiresAt    DateTime
+  acceptedAt   DateTime?
+  createdAt    DateTime  @default(now())
+
+  @@unique([tenantId, email])
+  @@index([tenantId, expiresAt])
 }
