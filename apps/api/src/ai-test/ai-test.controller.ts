@@ -3,7 +3,7 @@ import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Request } from 'express';
 import { AuthenticatedPrincipal } from '../tenants/tenant-context.service';
 import { AiTestService } from './ai-test.service';
-import { ChatWithAiDto } from './dto/chat-with-ai.dto';
+import { ChatWithAiDto, SpeechDto } from './dto/chat-with-ai.dto';
 
 interface AuthenticatedRequest extends Request {
   user: AuthenticatedPrincipal;
@@ -18,5 +18,10 @@ export class AiTestController {
   @Post('chat')
   chat(@Req() req: AuthenticatedRequest, @Body() dto: ChatWithAiDto) {
     return this.aiTest.chat(req.user.tenantId, dto);
+  }
+
+  @Post('speech')
+  speech(@Body() dto: SpeechDto) {
+    return this.aiTest.speech(dto);
   }
 }

@@ -44,3 +44,15 @@ export class ChatWithAiDto {
   @Type(() => AiTestMessageDto)
   messages!: AiTestMessageDto[];
 }
+
+export class SpeechDto {
+  @ApiProperty({ maxLength: 2000 })
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(2000)
+  text!: string;
+
+  @ApiProperty({ enum: ['Hindi', 'Marathi', 'English', 'Gujarati', 'Tamil', 'Telugu', 'Kannada', 'Bengali'] })
+  @IsIn(['Hindi', 'Marathi', 'English', 'Gujarati', 'Tamil', 'Telugu', 'Kannada', 'Bengali'])
+  language!: string;
+}

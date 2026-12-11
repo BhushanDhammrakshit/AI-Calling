@@ -90,6 +90,9 @@ export default function AiTestPage() {
   const [latestReply, setLatestReply] = useState('');
   const [error, setError] = useState('');
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const audioContextRef = useRef<AudioContext | null>(null);
+  const activeAudioSourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const playbackGenerationRef = useRef(0);
   const sessionActiveRef = useRef(false);
   const requestInFlightRef = useRef(false);
   const messagesRef = useRef<Array<{ role: 'user' | 'assistant'; content: string }>>([]);
@@ -117,27 +120,83 @@ export default function AiTestPage() {
     },
   });
 
-  function speak(text: string) {
+  function resumeListening() {
+    if (
+      sessionActiveRef.current &&
+      !requestInFlightRef.current &&
+      !window.speechSynthesis?.speaking &&
+      !activeAudioSourceRef.current
+    ) {
+      setStatus('Listening...');
+      try {
+        recognitionRef.current?.start();
+      } catch {
+        // The recognition service may already be restarting.
+      }
+    }
+  }
+
+  function speakWithBrowser(text: string, language: string, generation: number) {
     if (!('speechSynthesis' in window)) {
       setError('Voice output is not supported by this browser.');
       setStatus('Voice output unavailable');
       return;
     }
-    window.speechSynthesis.cancel();
     const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = speechLanguages[selectedCustomer?.preferredLanguage ?? 'English'] ?? 'en-IN';
+    utterance.lang = language;
     utterance.rate = 0.95;
     utterance.onend = () => {
-      if (sessionActiveRef.current) {
-        setStatus('Listening...');
-        recognitionRef.current?.start();
+      if (generation === playbackGenerationRef.current) {
+        resumeListening();
       }
     };
     utterance.onerror = () => {
-      setError('The AI reply could not be played.');
-      setStatus('Voice output failed');
+      if (generation === playbackGenerationRef.current) {
+        setError('The AI reply could not be played.');
+        setStatus('Voice output failed');
+        resumeListening();
+      }
     };
     window.speechSynthesis.speak(utterance);
+  }
+
+  async function speak(text: string) {
+    const language = selectedCustomer?.preferredLanguage ?? 'English';
+    const languageCode = speechLanguages[language] ?? 'en-IN';
+    const generation = ++playbackGenerationRef.current;
+    window.speechSynthesis?.cancel();
+    activeAudioSourceRef.current?.stop();
+    activeAudioSourceRef.current = null;
+
+    try {
+      const result = await apiRequest<{ audioBase64: string; contentType: string }>('/ai-test/speech', {
+        method: 'POST',
+        body: JSON.stringify({ text, language }),
+      });
+      if (generation !== playbackGenerationRef.current || !sessionActiveRef.current) return;
+
+      const audioContext = audioContextRef.current;
+      if (!audioContext) throw new Error('Audio playback is unavailable');
+      if (audioContext.state === 'suspended') await audioContext.resume();
+      const audioBytes = Uint8Array.from(atob(result.audioBase64), (character) => character.charCodeAt(0));
+      const audioBuffer = await audioContext.decodeAudioData(audioBytes.buffer);
+      if (generation !== playbackGenerationRef.current || !sessionActiveRef.current) return;
+
+      const source = audioContext.createBufferSource();
+      source.buffer = audioBuffer;
+      source.connect(audioContext.destination);
+      source.onended = () => {
+        if (activeAudioSourceRef.current === source) activeAudioSourceRef.current = null;
+        if (generation === playbackGenerationRef.current) resumeListening();
+      };
+      activeAudioSourceRef.current = source;
+      source.start();
+      setError('');
+    } catch {
+      if (generation === playbackGenerationRef.current) {
+        speakWithBrowser(text, languageCode, generation);
+      }
+    }
   }
 
   async function sendVoiceMessage(text: string) {
@@ -164,12 +223,15 @@ export default function AiTestPage() {
   }
 
   function stopSession() {
+    playbackGenerationRef.current += 1;
     sessionActiveRef.current = false;
     setIsSessionActive(false);
     setIsListening(false);
     setStatus('Session stopped');
     recognitionRef.current?.stop();
     window.speechSynthesis?.cancel();
+    activeAudioSourceRef.current?.stop();
+    activeAudioSourceRef.current = null;
   }
 
   function resetSession() {
@@ -192,6 +254,12 @@ export default function AiTestPage() {
     }
 
     setError('');
+    if (!audioContextRef.current) {
+      audioContextRef.current = new AudioContext();
+    }
+    void audioContextRef.current.resume().catch(() => {
+      setError('Audio playback could not be started. Check your browser audio permissions.');
+    });
     sessionActiveRef.current = true;
     setIsSessionActive(true);
     setStatus('Starting microphone...');
@@ -224,10 +292,7 @@ export default function AiTestPage() {
     };
     recognition.onend = () => {
       setIsListening(false);
-      if (sessionActiveRef.current && !requestInFlightRef.current && !window.speechSynthesis.speaking) {
-        setStatus('Listening...');
-        recognition.start();
-      }
+      resumeListening();
     };
     recognitionRef.current = recognition;
     recognition.start();
@@ -237,6 +302,11 @@ export default function AiTestPage() {
     sessionActiveRef.current = false;
     recognitionRef.current?.stop();
     window.speechSynthesis?.cancel();
+    activeAudioSourceRef.current?.stop();
+    activeAudioSourceRef.current = null;
+    playbackGenerationRef.current += 1;
+    void audioContextRef.current?.close();
+    audioContextRef.current = null;
   }, []);
 
   return (

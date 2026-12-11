@@ -6,7 +6,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { ChatWithAiDto } from './dto/chat-with-ai.dto';
+import { ChatWithAiDto, SpeechDto } from './dto/chat-with-ai.dto';
 
 interface ChatMessage {
   role: 'system' | 'user' | 'assistant';
@@ -27,6 +27,17 @@ interface CustomerContext {
   consentStatus: string | null;
   optedOutAt: Date | null;
 }
+
+const languageCodes: Record<string, string> = {
+  Hindi: 'hi-IN',
+  Marathi: 'mr-IN',
+  English: 'en-IN',
+  Gujarati: 'gu-IN',
+  Tamil: 'ta-IN',
+  Telugu: 'te-IN',
+  Kannada: 'kn-IN',
+  Bengali: 'bn-IN',
+};
 
 export function buildTestSystemPrompt(
   businessName: string,
@@ -86,6 +97,49 @@ export class AiTestService {
     ];
     const reply = await this.generateReply(messages);
     return { reply };
+  }
+
+  async speech(dto: SpeechDto): Promise<{ audioBase64: string; contentType: string }> {
+    const apiKey = process.env.SARVAM_API_KEY;
+    if (!apiKey) {
+      throw new ServiceUnavailableException('SARVAM_API_KEY is not configured');
+    }
+
+    let response: Response;
+    try {
+      response = await fetch('https://api.sarvam.ai/text-to-speech', {
+        method: 'POST',
+        headers: {
+          'api-subscription-key': apiKey,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: process.env.SARVAM_TTS_MODEL ?? 'bulbul:v3',
+          text: dto.text,
+          language_code: languageCodes[dto.language] ?? 'en-IN',
+          speaker: process.env.SARVAM_TTS_SPEAKER ?? 'aparna',
+          speech_sample_rate: 24000,
+          output_audio_codec: 'wav',
+        }),
+        signal: AbortSignal.timeout(20_000),
+      });
+    } catch {
+      throw new BadGatewayException('The voice service could not be reached');
+    }
+
+    if (!response.ok) {
+      throw new BadGatewayException(`The voice service returned HTTP ${response.status}`);
+    }
+    const result = await response.json() as { audios?: string[] };
+    const audio = result.audios?.[0];
+    if (!audio) {
+      throw new BadGatewayException('The voice service returned no audio');
+    }
+
+    return {
+      audioBase64: audio,
+      contentType: 'audio/wav',
+    };
   }
 
   private async generateReply(messages: ChatMessage[]): Promise<string> {

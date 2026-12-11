@@ -91,6 +91,37 @@ describe('AiTestService', () => {
     })).resolves.toEqual({ reply: 'Hello.' });
   });
 
+  it('returns Sarvam speech audio for a voice reply', async () => {
+    process.env.SARVAM_API_KEY = 'test-key';
+    process.env.SARVAM_TTS_MODEL = 'bulbul:v3';
+    process.env.SARVAM_TTS_SPEAKER = 'aparna';
+    const fetchMock = jest.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      json: jest.fn().mockResolvedValue({ audios: ['dGVzdC1hdWRpbw=='] }),
+    } as never);
+    const service = new AiTestService({} as never);
+
+    await expect(service.speech({
+      text: 'Hello.',
+      language: 'English',
+    })).resolves.toEqual({
+      audioBase64: 'dGVzdC1hdWRpbw==',
+      contentType: 'audio/wav',
+    });
+
+    const request = fetchMock.mock.calls[0][1] as RequestInit;
+    const body = JSON.parse(String(request.body)) as {
+      model: string;
+      language_code: string;
+      speaker: string;
+    };
+    expect(body).toMatchObject({
+      model: 'bulbul:v3',
+      language_code: 'en-IN',
+      speaker: 'aparna',
+    });
+  });
+
   it('does not return a customer from another tenant', async () => {
     const prisma = {
       tenant: { findFirst: jest.fn().mockResolvedValue({ id: 'tenant-1', name: 'Northstar' }) },
