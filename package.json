@@ -6,7 +6,7 @@
     "packages/*"
   ],
   "scripts": {
-    "build": "npm run build -w @ai-calling/api && npm run build -w @ai-calling/web && npm run build -w @ai-calling/worker",
+    "build": "npm run build -w @ai-calling/payment-workflow && npm run build -w @ai-calling/api && npm run build -w @ai-calling/web && npm run build -w @ai-calling/worker",
     "test": "npm run test -w @ai-calling/api",
     "dev": "docker compose up --build",
     "dev:api": "npm run start:dev -w @ai-calling/api",

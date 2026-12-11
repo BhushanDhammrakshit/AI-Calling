@@ -21,6 +21,11 @@ interface CallJobData {
   businessName: string;
   language: string;
   script: string;
+  pendingAmount: string | null;
+  dueDate: string | null;
+  customerNotes: string | null;
+  paymentStatus: string;
+  preferredLanguage: string | null;
 }
 
 @Injectable()
@@ -125,6 +130,11 @@ export class CampaignsService implements OnModuleDestroy {
           businessName: campaign.tenant.name,
           language: campaign.language,
           script: campaign.script,
+          pendingAmount: call.customer.pendingAmount?.toString() ?? null,
+          dueDate: call.customer.dueDate?.toISOString() ?? null,
+          customerNotes: call.customer.customerNotes,
+          paymentStatus: call.customer.paymentStatus,
+          preferredLanguage: call.customer.preferredLanguage,
         },
         opts: {
           jobId: `call-${call.id}`,

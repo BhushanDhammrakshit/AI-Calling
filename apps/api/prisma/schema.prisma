@@ -58,6 +58,26 @@ enum CallOutcome {
   OPTED_OUT
   PROVIDER_FAILED
   OTHER
+  PAYMENT_COMMITTED
+  PAYMENT_CLAIMED_PAID
+  CUSTOMER_REFUSED
+  REQUIRES_REVIEW
+  FOLLOW_UP_REQUIRED
+  CALL_DISCONNECTED
+  CONVERSATION_COMPLETED
+}
+
+enum ConversationStage {
+  GREETING
+  WAITING_FOR_CUSTOMER
+  PAYMENT_REMINDER
+  COLLECTING_REASON
+  COLLECTING_PAYMENT_DATE
+  ANSWERING_QUESTION
+  PAYMENT_COMMITMENT_RECEIVED
+  PAYMENT_ALREADY_COMPLETED
+  FOLLOW_UP_REQUIRED
+  COMPLETED
 }
 
 enum FollowUpStatus {
@@ -214,6 +234,13 @@ model Call {
   outcomeType     CallOutcome?
   outcomeAt       DateTime?
   outcomeProcessedAt DateTime?
+  conversationStage ConversationStage @default(GREETING)
+  promisedPaymentDate DateTime?
+  paymentReason String? @db.Text
+  paymentClaimedPaid Boolean @default(false)
+  requiresFollowup Boolean @default(false)
+  followUpReason String? @db.Text
+  identityVerified Boolean            @default(false)
   transcript      String?             @db.Text
   summary         String?             @db.Text
   attempt         Int                 @default(1)

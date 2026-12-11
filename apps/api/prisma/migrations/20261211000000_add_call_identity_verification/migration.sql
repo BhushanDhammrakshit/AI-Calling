@@ -1,0 +1,1 @@
+ALTER TABLE "Call" ADD COLUMN "identityVerified" BOOLEAN NOT NULL DEFAULT false;

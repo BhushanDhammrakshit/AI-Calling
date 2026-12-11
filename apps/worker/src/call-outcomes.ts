@@ -1,4 +1,4 @@
-import { CallOutcome, PrismaClient } from '@prisma/client';
+import { CallOutcome, CallStatus, PrismaClient } from '@prisma/client';
 
 interface ConversationMessage {
   role: 'user' | 'assistant';
@@ -20,6 +20,14 @@ interface FinalizeCallInput {
   customerId: string;
   messages: ConversationMessage[];
   fallbackOutcome?: CallOutcome;
+  workflowOutcome?: {
+    conversationStage: string;
+    promisedPaymentDate: string | null;
+    paymentReason: string | null;
+    paymentClaimedPaid: boolean;
+    requiresFollowup: boolean;
+    followUpReason: string | null;
+  };
 }
 
 function parseJsonObject(raw: string): Record<string, unknown> {
@@ -145,12 +153,23 @@ export async function finalizeCallOutcome(
     where: { id: input.callId, tenantId: input.tenantId },
     include: { customer: true },
   });
-  if (!call || call.outcomeProcessedAt) return;
+  if (!call || (call.outcomeProcessedAt && !input.workflowOutcome)) return;
 
   const transcript = input.messages
     .map((message) => `${message.role === 'user' ? 'Customer' : 'AI'}: ${message.content}`)
     .join('\n');
-  const analysis = await analyzeCallOutcome(input.messages, input.fallbackOutcome);
+  const analysis = input.workflowOutcome
+    ? {
+        outcomeType: input.fallbackOutcome ?? (
+          call.outcomeType ?? CallOutcome.CONVERSATION_COMPLETED
+        ),
+        outcome: outcomeLabel(input.fallbackOutcome ?? call.outcomeType ?? CallOutcome.CONVERSATION_COMPLETED),
+        summary: input.workflowOutcome.followUpReason ?? 'The structured payment reminder conversation completed.',
+        promisedAt: input.workflowOutcome.promisedPaymentDate
+          ? new Date(`${input.workflowOutcome.promisedPaymentDate}T00:00:00.000Z`)
+          : undefined,
+      }
+    : await analyzeCallOutcome(input.messages, input.fallbackOutcome);
   const outcomeAt = call.endedAt ?? new Date();
   const processedAt = new Date();
 
@@ -159,7 +178,7 @@ export async function finalizeCallOutcome(
       where: { id: input.callId, tenantId: input.tenantId },
       select: { outcomeProcessedAt: true },
     });
-    if (!current || current.outcomeProcessedAt) return;
+    if (!current || (current.outcomeProcessedAt && !input.workflowOutcome)) return;
 
     await tx.call.updateMany({
       where: { id: input.callId, tenantId: input.tenantId },
@@ -168,12 +187,25 @@ export async function finalizeCallOutcome(
         summary: analysis.summary,
         outcome: analysis.outcome,
         outcomeType: analysis.outcomeType,
+        conversationStage: input.workflowOutcome?.conversationStage as never,
+        promisedPaymentDate: analysis.promisedAt,
+        paymentReason: input.workflowOutcome?.paymentReason,
+        paymentClaimedPaid: input.workflowOutcome?.paymentClaimedPaid,
+        requiresFollowup: input.workflowOutcome?.requiresFollowup,
+        followUpReason: input.workflowOutcome?.followUpReason,
         outcomeAt,
         outcomeProcessedAt: processedAt,
+        ...(analysis.outcomeType === CallOutcome.PROVIDER_FAILED
+          ? {}
+          : { status: CallStatus.COMPLETED }),
       },
     });
 
-    if (analysis.outcomeType === CallOutcome.PROMISE_TO_PAY && analysis.promisedAt) {
+    if (
+      (analysis.outcomeType === CallOutcome.PROMISE_TO_PAY ||
+        analysis.outcomeType === CallOutcome.PAYMENT_COMMITTED) &&
+      analysis.promisedAt
+    ) {
       const amount = analysis.promisedAmount ?? call.customer.pendingAmount?.toNumber();
       if (amount && amount > 0) {
         const existing = await tx.paymentCommitment.findFirst({
@@ -200,9 +232,15 @@ export async function finalizeCallOutcome(
 
     const actionableOutcomes: CallOutcome[] = [
       CallOutcome.PROMISE_TO_PAY,
+      CallOutcome.PAYMENT_COMMITTED,
       CallOutcome.PAYMENT_DISPUTED,
       CallOutcome.CALLBACK_REQUESTED,
       CallOutcome.NO_RESPONSE,
+      CallOutcome.PAYMENT_CLAIMED_PAID,
+      CallOutcome.CUSTOMER_REFUSED,
+      CallOutcome.REQUIRES_REVIEW,
+      CallOutcome.FOLLOW_UP_REQUIRED,
+      CallOutcome.CALL_DISCONNECTED,
     ];
     if (actionableOutcomes.includes(analysis.outcomeType)) {
       const existing = await tx.followUp.findFirst({
@@ -211,7 +249,9 @@ export async function finalizeCallOutcome(
       });
       if (!existing) {
         const dueAt = analysis.followUpAt ??
-          (analysis.outcomeType === CallOutcome.PROMISE_TO_PAY && analysis.promisedAt
+          ((analysis.outcomeType === CallOutcome.PROMISE_TO_PAY ||
+            analysis.outcomeType === CallOutcome.PAYMENT_COMMITTED) &&
+            analysis.promisedAt
             ? analysis.promisedAt
             : nextBusinessDay(outcomeAt));
         await tx.followUp.create({

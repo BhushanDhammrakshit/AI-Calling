@@ -8,6 +8,7 @@
     "start:dev": "tsx watch src/main.ts"
   },
   "dependencies": {
+    "@ai-calling/payment-workflow": "0.1.0",
     "@prisma/client": "^6.16.2",
     "bullmq": "^5.58.7",
     "ioredis": "^5.7.0",
