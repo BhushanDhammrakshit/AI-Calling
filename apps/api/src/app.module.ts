@@ -12,6 +12,7 @@ import { CallsModule } from './calls/calls.module';
 import { ProvidersModule } from './providers/providers.module';
 import { OperationsModule } from './operations/operations.module';
 import { TeamModule } from './team/team.module';
+import { AiTestModule } from './ai-test/ai-test.module';
 
 @Module({
   imports: [
@@ -26,6 +27,7 @@ import { TeamModule } from './team/team.module';
     ProvidersModule,
     OperationsModule,
     TeamModule,
+    AiTestModule,
   ],
   providers: [
     { provide: APP_GUARD, useClass: ThrottlerGuard },

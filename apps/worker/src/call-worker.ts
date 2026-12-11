@@ -56,9 +56,9 @@ function makeAgentStreamUrl(callId: string): string {
   return streamUrl.toString();
 }
 
-function makeStatusCallbackUrl(callId: string): string {
-  const callbackUrl = new URL('/api/providers/exotel/callback', requiredEnv('API_PUBLIC_URL'));
-  const signature = createHmac('sha256', requiredEnv('EXOTEL_CALLBACK_SECRET'))
+function makeProviderCallbackUrl(path: string, callId: string): string {
+  const callbackUrl = new URL(path, requiredEnv('API_PUBLIC_URL'));
+  const signature = createHmac('sha256', requiredEnv('PLIVO_CALLBACK_SECRET'))
     .update(callId)
     .digest('hex');
   callbackUrl.searchParams.set('callId', callId);
@@ -139,23 +139,21 @@ async function placeCall(job: Job<CallJobData>, prisma: PrismaClient, redis: IOR
       where: { id: call.id },
       data: { status: CallStatus.INITIATED, initiatedAt: new Date() },
     });
-    const host = requiredEnv('EXOTEL_HOST');
-    if (!['api.in.exotel.com', 'api.exotel.com'].includes(host)) {
-      throw new Error('EXOTEL_HOST must be api.in.exotel.com or api.exotel.com');
-    }
-    const accountSid = requiredEnv('EXOTEL_ACCOUNT_SID');
-    const endpoint = `https://${host}/v1/Accounts/${encodeURIComponent(accountSid)}/Calls/connect.json`;
+    const authId = requiredEnv('PLIVO_AUTH_ID');
+    const endpoint = `https://api.plivo.com/v1/Account/${encodeURIComponent(authId)}/Call/`;
     const body = new URLSearchParams({
-      From: normalizeIndianNumber(context.mobileNumber),
-      CallerId: requiredEnv('EXOTEL_CALLER_ID'),
-      StreamUrl: makeAgentStreamUrl(call.id),
-      StreamType: 'bidirectional',
-      Record: 'false',
-      StatusCallback: makeStatusCallbackUrl(call.id),
-      'StatusCallbackEvents[]': 'terminal',
+      from: requiredEnv('PLIVO_CALLER_ID'),
+      to: normalizeIndianNumber(context.mobileNumber),
+      answer_url: makeProviderCallbackUrl('/api/providers/plivo/answer', call.id),
+      answer_method: 'POST',
+      ring_url: makeProviderCallbackUrl('/api/providers/plivo/callback', call.id),
+      ring_method: 'POST',
+      hangup_url: makeProviderCallbackUrl('/api/providers/plivo/callback', call.id),
+      hangup_method: 'POST',
+      machine_detection: 'true',
     });
     const credentials = Buffer.from(
-      `${requiredEnv('EXOTEL_API_KEY')}:${requiredEnv('EXOTEL_API_TOKEN')}`,
+      `${authId}:${requiredEnv('PLIVO_AUTH_TOKEN')}`,
     ).toString('base64');
     const response = await fetch(endpoint, {
       method: 'POST',
@@ -168,23 +166,31 @@ async function placeCall(job: Job<CallJobData>, prisma: PrismaClient, redis: IOR
     });
     const responseText = await response.text();
     if (!response.ok) {
-      throw new Error(`Exotel returned HTTP ${response.status}`);
+      throw new Error(`Plivo returned HTTP ${response.status}`);
     }
 
-    let responseBody: { Call?: { Sid?: string; Status?: string } };
+    let responseBody: { request_uuid?: string };
     try {
-      responseBody = JSON.parse(responseText) as { Call?: { Sid?: string; Status?: string } };
+      responseBody = JSON.parse(responseText) as { request_uuid?: string };
     } catch {
-      throw new Error('Exotel returned an invalid response');
+      throw new Error('Plivo returned an invalid response');
     }
-    providerCallId = responseBody.Call?.Sid ?? '';
-    providerStatus = responseBody.Call?.Status;
-    if (!providerCallId) throw new Error('Exotel response did not include a call ID');
+    providerCallId = responseBody.request_uuid ?? '';
+    providerStatus = 'queued';
+    if (!providerCallId) throw new Error('Plivo response did not include a request UUID');
   } catch (error) {
     await redis.del(`agent-call:${call.id}`);
     await prisma.call.update({
       where: { id: call.id },
-      data: { status: CallStatus.FAILED, endedAt: new Date(), outcome: 'Provider request failed' },
+      data: {
+        status: CallStatus.FAILED,
+        endedAt: new Date(),
+        outcome: 'provider failed',
+        outcomeType: 'PROVIDER_FAILED',
+        outcomeAt: new Date(),
+        outcomeProcessedAt: new Date(),
+        summary: 'The provider could not initiate the call.',
+      },
     });
     await completeCampaignIfFinished(prisma, call.campaignId, data.tenantId);
     throw error;

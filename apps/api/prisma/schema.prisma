@@ -49,6 +49,17 @@ enum CallStatus {
   CANCELLED
 }
 
+enum CallOutcome {
+  PROMISE_TO_PAY
+  PAYMENT_DISPUTED
+  CALLBACK_REQUESTED
+  INFORMATION_PROVIDED
+  NO_RESPONSE
+  OPTED_OUT
+  PROVIDER_FAILED
+  OTHER
+}
+
 enum FollowUpStatus {
   PENDING
   COMPLETED
@@ -200,6 +211,11 @@ model Call {
   providerCallId  String?             @unique
   status          CallStatus          @default(QUEUED)
   outcome         String?
+  outcomeType     CallOutcome?
+  outcomeAt       DateTime?
+  outcomeProcessedAt DateTime?
+  transcript      String?             @db.Text
+  summary         String?             @db.Text
   attempt         Int                 @default(1)
   initiatedAt     DateTime?
   startedAt       DateTime?
@@ -227,6 +243,7 @@ model FollowUp {
   status     FollowUpStatus @default(PENDING)
   createdAt  DateTime       @default(now())
 
+  @@unique([callId])
   @@index([tenantId, dueAt, status])
   @@index([tenantId, customerId])
 }
@@ -244,6 +261,7 @@ model PaymentCommitment {
   status     CommitmentStatus @default(PENDING)
   createdAt  DateTime         @default(now())
 
+  @@unique([callId])
   @@index([tenantId, promisedAt, status])
   @@index([tenantId, customerId])
 }

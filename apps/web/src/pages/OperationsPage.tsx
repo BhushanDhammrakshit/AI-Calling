@@ -13,6 +13,7 @@ interface FollowUp {
   note: string | null;
   status: string;
   customer: { customerName: string; mobileNumber: string };
+  call: { id: string; outcomeType: string | null; summary: string | null } | null;
 }
 
 interface Commitment {
@@ -21,6 +22,7 @@ interface Commitment {
   promisedAt: string;
   status: string;
   customer: { customerName: string; mobileNumber: string };
+  call: { id: string; outcomeType: string | null; summary: string | null } | null;
 }
 
 export default function OperationsPage() {
@@ -135,6 +137,7 @@ export default function OperationsPage() {
           <Link className="rounded-lg px-3 py-2 text-sm text-slate-300 hover:bg-slate-900" to="/campaigns">Campaigns</Link>
           <Link className="rounded-lg px-3 py-2 text-sm text-slate-300 hover:bg-slate-900" to="/calls">Call history</Link>
           <Link className="rounded-lg bg-brand-600 px-3 py-2 text-sm text-white" to="/operations">Follow-ups & payments</Link>
+          <Link className="rounded-lg px-3 py-2 text-sm text-slate-300 hover:bg-slate-900" to="/ai-test">Test AI</Link>
           <Link className="rounded-lg px-3 py-2 text-sm text-slate-300 hover:bg-slate-900" to="/team">Team</Link>
         </nav>
       </aside>
@@ -167,7 +170,11 @@ export default function OperationsPage() {
             <div className="mt-5 divide-y divide-slate-100">
               {(followUpsQuery.data ?? []).map((followUp) => (
                 <article key={followUp.id} className="flex flex-wrap items-center justify-between gap-2 py-3">
-                  <div><p className="font-medium text-slate-900">{followUp.customer.customerName} · {followUp.status}</p><p className="text-sm text-slate-500">{new Date(followUp.dueAt).toLocaleString()} {followUp.note ? `· ${followUp.note}` : ''}</p></div>
+                  <div>
+                    <p className="font-medium text-slate-900">{followUp.customer.customerName} · {followUp.status}</p>
+                    <p className="text-sm text-slate-500">{new Date(followUp.dueAt).toLocaleString()} {followUp.note ? `· ${followUp.note}` : ''}</p>
+                    {followUp.call && <p className="mt-1 text-xs text-brand-700">Created from call outcome: {followUp.call.outcomeType?.replaceAll('_', ' ') ?? 'Other'}</p>}
+                  </div>
                   {followUp.status === 'PENDING' && <button className="text-sm font-medium text-brand-700 hover:underline" type="button" onClick={() => updateFollowUp.mutate({ id: followUp.id, status: 'COMPLETED' })}>Mark complete</button>}
                 </article>
               ))}
@@ -197,7 +204,11 @@ export default function OperationsPage() {
             <div className="mt-5 divide-y divide-slate-100">
               {(commitmentsQuery.data ?? []).map((commitment) => (
                 <article key={commitment.id} className="flex flex-wrap items-center justify-between gap-2 py-3">
-                  <div><p className="font-medium text-slate-900">{commitment.customer.customerName} · INR {commitment.amount} · {commitment.status}</p><p className="text-sm text-slate-500">Promised {new Date(commitment.promisedAt).toLocaleString()}</p></div>
+                  <div>
+                    <p className="font-medium text-slate-900">{commitment.customer.customerName} · INR {commitment.amount} · {commitment.status}</p>
+                    <p className="text-sm text-slate-500">Promised {new Date(commitment.promisedAt).toLocaleString()}</p>
+                    {commitment.call && <p className="mt-1 text-xs text-brand-700">Created from call outcome: {commitment.call.outcomeType?.replaceAll('_', ' ') ?? 'Other'}</p>}
+                  </div>
                   {commitment.status === 'PENDING' && <button className="text-sm font-medium text-brand-700 hover:underline" type="button" onClick={() => updateCommitment.mutate({ id: commitment.id, status: 'PAID' })}>Mark paid</button>}
                 </article>
               ))}

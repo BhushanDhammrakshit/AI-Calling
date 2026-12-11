@@ -21,9 +21,9 @@
 - [x] Customer management and CSV import
 - [x] Consent source and opt-out gates
 - [x] Draft campaigns and manual start
-- [x] Exotel outbound call queue and Sarvam speech/chat bridge
+- [x] Plivo outbound call queue and Sarvam speech/chat bridge
 - [x] Call history, follow-ups, and payment commitments
-- [ ] Run end-to-end integration against Exotel/Sarvam test credentials
+- [ ] Run end-to-end integration against Plivo/Sarvam test credentials
 - [ ] Verify database migration deployment in Docker
 - [ ] Add email delivery for team invitations and password recovery
 - [ ] Add billing/provider integration and production deployment controls

@@ -41,15 +41,16 @@ Frontend: `http://localhost:5173`
 - Register and sign in at `/register` and `/login`.
 - Add customers or import a CSV (required headers: `customerName,mobileNumber`; optional headers: `email,preferredLanguage,contractNumber,pendingAmount,dueDate,consentStatus,consentSource`). Consent defaults to unverified. A consent source is required to mark a customer as consented.
 - Create a draft campaign and manually start it. Only customers with recorded consent who have not opted out are eligible.
-- View call history, record follow-ups and payment commitments, and invite workspace users from Team. Invitations are one-time links that expire after 24 hours; email delivery is not configured, so share them through a trusted channel.
+- View call history with persisted transcripts, summaries, outcomes, and timestamps. Actionable call outcomes automatically create linked follow-ups, and extracted payment promises create commitments when a valid amount and promise date are available.
+- Record follow-ups and payment commitments manually, and invite workspace users from Team. Invitations are one-time links that expire after 24 hours; email delivery is not configured, so share them through a trusted channel.
 
-## Exotel and Sarvam setup
+## Plivo and Sarvam setup
 
-Real calling is disabled until the Exotel and Sarvam values in `.env.example` are configured. Exotel requires an account, API key/token, and ExoPhone caller ID. Sarvam requires an API subscription key. Do not paste secrets into source files or chat.
+Real calling is disabled until the Plivo and Sarvam values in `.env.example` are configured. Plivo requires an Auth ID, Auth Token, and a voice-enabled caller ID. Sarvam requires an API subscription key. Do not paste secrets into source files or chat.
 
-Exotel must be able to reach both public endpoints: `AGENTSTREAM_PUBLIC_URL` must be a public `wss://` URL forwarding to worker port `3002`, and `API_PUBLIC_URL` must be a public `https://` URL forwarding to API port `3001`. A local Docker port is not public; use a trusted TLS tunnel or deployment proxy for provider testing. Set `WEB_PUBLIC_URL` to the address where invitees can reach the frontend.
+Plivo must be able to reach both public endpoints: `AGENTSTREAM_PUBLIC_URL` must be a public `wss://` URL forwarding to worker port `3002`, and `API_PUBLIC_URL` must be a public `https://` URL forwarding to API port `3001`. A local Docker port is not public; use a trusted TLS tunnel or deployment proxy for provider testing. Set `WEB_PUBLIC_URL` to the address where invitees can reach the frontend.
 
-Campaigns can only be started manually on weekdays from 9:00 AM to 6:00 PM India time. Call recording is disabled; audio is streamed for live conversation and transcripts are not stored. The app enforces its own recorded-consent and opt-out flags, but does not check telecom DND registries or verify provider/regulatory registrations. Confirm the applicable consent, DND, telecom, and privacy requirements before making real calls.
+Campaigns can only be started manually on weekdays from 9:00 AM to 6:00 PM India time. Call recording is disabled; audio is streamed for live conversation and the conversation transcript and AI summary are persisted. The app enforces its own recorded-consent and opt-out flags, but does not check telecom DND registries or verify provider/regulatory registrations. Confirm the applicable consent, DND, telecom, and privacy requirements before making real calls.
 
 ## Environment variables
 
@@ -64,11 +65,11 @@ Campaigns can only be started manually on weekdays from 9:00 AM to 6:00 PM India
 | `CORS_ORIGIN` | Comma-separated frontend origins |
 | `PORT` | API port |
 | `VITE_API_URL` | Browser-visible API base URL |
-| `API_PUBLIC_URL` | Public HTTPS API URL used for Exotel callbacks |
+| `API_PUBLIC_URL` | Public HTTPS API URL used for Plivo callbacks |
 | `WEB_PUBLIC_URL` | Frontend URL used to construct team invitations |
-| `EXOTEL_ACCOUNT_SID`, `EXOTEL_API_KEY`, `EXOTEL_API_TOKEN` | Exotel account credentials |
-| `EXOTEL_CALLER_ID`, `EXOTEL_HOST` | ExoPhone caller ID and account region (`api.in.exotel.com` or `api.exotel.com`) |
-| `EXOTEL_CALLBACK_SECRET` | Random secret used to sign call-status callback URLs |
+| `PLIVO_AUTH_ID`, `PLIVO_AUTH_TOKEN` | Plivo account credentials |
+| `PLIVO_CALLER_ID` | Plivo voice-enabled caller ID |
+| `PLIVO_CALLBACK_SECRET` | Random secret used to sign Plivo callback URLs |
 | `AGENTSTREAM_PUBLIC_URL`, `AGENTSTREAM_SECRET` | Public AgentStream WSS endpoint and signing secret |
 | `SARVAM_API_KEY` | Sarvam subscription key for live speech and chat |
 

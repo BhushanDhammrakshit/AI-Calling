@@ -8,6 +8,7 @@ import CallsPage from './pages/CallsPage';
 import OperationsPage from './pages/OperationsPage';
 import TeamPage from './pages/TeamPage';
 import AcceptInvitePage from './pages/AcceptInvitePage';
+import AiTestPage from './pages/AiTestPage';
 
 export default function App() {
   return (
@@ -30,6 +31,10 @@ export default function App() {
       <Route
         path="/operations"
         element={localStorage.getItem('accessToken') ? <OperationsPage /> : <Navigate to="/login" replace />}
+      />
+      <Route
+        path="/ai-test"
+        element={localStorage.getItem('accessToken') ? <AiTestPage /> : <Navigate to="/login" replace />}
       />
       <Route
         path="/team"

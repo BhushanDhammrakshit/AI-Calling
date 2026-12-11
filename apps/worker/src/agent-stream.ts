@@ -3,11 +3,11 @@ import { PrismaClient } from '@prisma/client';
 import IORedis from 'ioredis';
 import WebSocket, { RawData, WebSocketServer } from 'ws';
 import { AgentCallContext } from './call-worker';
+import { finalizeCallOutcome } from './call-outcomes';
 
-interface ExotelEvent {
+interface PlivoEvent {
   event?: string;
-  stream_sid?: string;
-  start?: { stream_sid?: string; media_format?: { sample_rate?: string; encoding?: string; bit_rate?: string } };
+  start?: { streamId?: string };
   media?: { payload?: string };
 }
 
@@ -112,6 +112,39 @@ function getPcmFromWav(wav: Buffer): Buffer {
   throw new Error('Sarvam TTS WAV response has no audio data');
 }
 
+function pcmToMulaw(pcm: Buffer): Buffer {
+  const mulaw = Buffer.allocUnsafe(Math.floor(pcm.length / 2));
+  for (let index = 0; index + 1 < pcm.length; index += 2) {
+    let sample = pcm.readInt16LE(index);
+    const sign = sample < 0 ? 0x80 : 0;
+    if (sign) sample = -sample;
+    sample = Math.min(sample, 32635);
+    sample += 132;
+
+    let exponent = 7;
+    for (let mask = 0x4000; exponent > 0 && !(sample & mask); exponent -= 1) {
+      mask >>= 1;
+    }
+    const mantissa = (sample >> (exponent + 3)) & 0x0f;
+    mulaw[index / 2] = ~(sign | (exponent << 4) | mantissa);
+  }
+  return mulaw;
+}
+
+function mulawToPcm(mulaw: Buffer): Buffer {
+  const pcm = Buffer.allocUnsafe(mulaw.length * 2);
+  for (let index = 0; index < mulaw.length; index += 1) {
+    const value = ~mulaw[index] & 0xff;
+    const exponent = (value >> 4) & 0x07;
+    const mantissa = value & 0x0f;
+    let sample = ((mantissa << 3) + 132) << exponent;
+    sample -= 132;
+    if (value & 0x80) sample = -sample;
+    pcm.writeInt16LE(sample, index * 2);
+  }
+  return pcm;
+}
+
 async function createSpeech(text: string, language: string): Promise<Buffer> {
   const apiKey = process.env.SARVAM_API_KEY;
   if (!apiKey) throw new Error('SARVAM_API_KEY is not configured');
@@ -135,7 +168,7 @@ async function createSpeech(text: string, language: string): Promise<Buffer> {
   const result = await response.json() as { audios?: string[] };
   const audio = result.audios?.[0];
   if (!audio) throw new Error('Sarvam TTS response did not include audio');
-  return getPcmFromWav(Buffer.from(audio, 'base64'));
+  return pcmToMulaw(getPcmFromWav(Buffer.from(audio, 'base64')));
 }
 
 async function generateReply(messages: ChatMessage[]): Promise<string> {
@@ -165,23 +198,24 @@ async function generateReply(messages: ChatMessage[]): Promise<string> {
 async function sendSpeech(
   text: string,
   context: AgentCallContext,
-  exotel: WebSocket,
+  plivo: WebSocket,
   streamSid: string,
   generation: number,
   currentGeneration: () => number,
 ) {
-  const pcm = await createSpeech(text, context.language);
-  const chunkSize = 3200;
-  for (let offset = 0; offset < pcm.length; offset += chunkSize) {
-    if (generation !== currentGeneration() || exotel.readyState !== WebSocket.OPEN) return;
-    const remaining = pcm.subarray(offset, Math.min(offset + chunkSize, pcm.length));
-    const paddedLength = Math.max(chunkSize, Math.ceil(remaining.length / 320) * 320);
-    const chunk = Buffer.alloc(paddedLength);
-    remaining.copy(chunk);
-    exotel.send(JSON.stringify({
-      event: 'media',
-      stream_sid: streamSid,
-      media: { payload: chunk.toString('base64') },
+  const mulaw = await createSpeech(text, context.language);
+  const chunkSize = 320;
+  for (let offset = 0; offset < mulaw.length; offset += chunkSize) {
+    if (generation !== currentGeneration() || plivo.readyState !== WebSocket.OPEN) return;
+    const chunk = mulaw.subarray(offset, Math.min(offset + chunkSize, mulaw.length));
+    plivo.send(JSON.stringify({
+      event: 'playAudio',
+      streamId: streamSid,
+      media: {
+        contentType: 'audio/x-mulaw',
+        sampleRate: 8000,
+        payload: chunk.toString('base64'),
+      },
     }));
   }
 }
@@ -202,18 +236,18 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
   const port = Number(process.env.AGENTSTREAM_PORT ?? 3002);
   const server = new WebSocketServer({ port, path: '/agent', maxPayload: 1024 * 1024 });
 
-  server.on('connection', (exotel, request) => {
+  server.on('connection', (plivo, request) => {
     const requestUrl = new URL(request.url ?? '/', `http://${request.headers.host ?? 'localhost'}`);
     const callId = requestUrl.searchParams.get('callId') ?? '';
     const signature = requestUrl.searchParams.get('signature') ?? '';
     if (!verifySignature(callId, signature)) {
-      exotel.close(1008, 'Invalid stream authorization');
+      plivo.close(1008, 'Invalid stream authorization');
       return;
     }
 
     void redis.get(`agent-call:${callId}`).then((serializedContext) => {
       if (!serializedContext) {
-        exotel.close(1008, 'Call context expired');
+        plivo.close(1008, 'Call context expired');
         return;
       }
 
@@ -225,27 +259,30 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
       let hasGreeted = false;
       let replyQueue = Promise.resolve();
       const messages: ChatMessage[] = [{ role: 'system', content: systemPrompt(context) }];
+      const conversationMessages: Array<{ role: 'user' | 'assistant'; content: string }> = [];
+      let finalizePromise: Promise<void> | null = null;
       const audioQueue: string[] = [];
 
       const reply = (text: string, closeAfter = false) => {
         replyQueue = replyQueue.then(async () => {
           messages.push({ role: 'assistant', content: text });
-          await sendSpeech(text, context, exotel, streamSid, generation, () => generation);
-          if (closeAfter && exotel.readyState === WebSocket.OPEN) {
-            exotel.close(1000, 'Opt-out acknowledged');
+          conversationMessages.push({ role: 'assistant', content: text });
+          await sendSpeech(text, context, plivo, streamSid, generation, () => generation);
+          if (closeAfter && plivo.readyState === WebSocket.OPEN) {
+            plivo.close(1000, 'Opt-out acknowledged');
           }
         });
         void replyQueue.catch((error: unknown) => {
           console.error(JSON.stringify({ event: 'voice_reply_failed', callId, message: error instanceof Error ? error.message : 'unknown error' }));
-          exotel.close(1011, 'Voice response failed');
+          plivo.close(1011, 'Voice response failed');
         });
       };
 
       const handleTranscript = (text: string) => {
         if (isOptOut(text)) {
           generation += 1;
-          if (streamSid && exotel.readyState === WebSocket.OPEN) {
-            exotel.send(JSON.stringify({ event: 'clear', stream_sid: streamSid }));
+          if (streamSid && plivo.readyState === WebSocket.OPEN) {
+            plivo.send(JSON.stringify({ event: 'clearAudio', streamId: streamSid }));
           }
           void Promise.all([
             prisma.customer.updateMany({
@@ -263,23 +300,24 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
             }),
           ]).catch((error: unknown) => {
             console.error(JSON.stringify({ event: 'call_opt_out_persistence_failed', callId, message: error instanceof Error ? error.message : 'unknown error' }));
-            exotel.close(1011, 'Opt-out could not be saved');
+            plivo.close(1011, 'Opt-out could not be saved');
           });
           reply(optOutFarewell(context.language), true);
           return;
         }
 
         messages.push({ role: 'user', content: text.slice(0, 1000) });
+        conversationMessages.push({ role: 'user', content: text.slice(0, 1000) });
         while (messages.length > 13) messages.splice(1, 1);
         const requestMessages = [...messages];
         replyQueue = replyQueue.then(async () => {
           const textReply = await generateReply(requestMessages);
           messages.push({ role: 'assistant', content: textReply });
-          await sendSpeech(textReply, context, exotel, streamSid, generation, () => generation);
+          await sendSpeech(textReply, context, plivo, streamSid, generation, () => generation);
         });
         void replyQueue.catch((error: unknown) => {
           console.error(JSON.stringify({ event: 'voice_reply_failed', callId, message: error instanceof Error ? error.message : 'unknown error' }));
-          exotel.close(1011, 'Voice response failed');
+          plivo.close(1011, 'Voice response failed');
         });
       };
 
@@ -291,8 +329,29 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           { role: 'user', content: 'Begin the call now with a short, natural introduction.' },
         ]).then(reply).catch((error: unknown) => {
           console.error(JSON.stringify({ event: 'voice_greeting_failed', callId, message: error instanceof Error ? error.message : 'unknown error' }));
-          exotel.close(1011, 'Voice greeting failed');
+          plivo.close(1011, 'Voice greeting failed');
         });
+      };
+
+      const finalizeCall = async (
+        fallbackOutcome?: Parameters<typeof finalizeCallOutcome>[1]['fallbackOutcome'],
+      ) => {
+        if (!finalizePromise) {
+          finalizePromise = replyQueue.catch(() => undefined).then(() => finalizeCallOutcome(prisma, {
+              callId,
+              tenantId: context.tenantId,
+              customerId: context.customerId,
+              messages: conversationMessages,
+              fallbackOutcome,
+            })).catch((error: unknown) => {
+            console.error(JSON.stringify({
+              event: 'call_outcome_persistence_failed',
+              callId,
+              message: error instanceof Error ? error.message : 'unknown error',
+            }));
+            });
+        }
+        return finalizePromise;
       };
 
       sarvam.on('open', () => {
@@ -308,76 +367,76 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           event = parseJson<SarvamEvent>(raw);
         } catch {
           console.error(JSON.stringify({ event: 'sarvam_message_invalid', callId }));
-          exotel.close(1011, 'Invalid speech provider response');
+          plivo.close(1011, 'Invalid speech provider response');
           return;
         }
-        if (event.event === 'transcript.partial' && streamSid && exotel.readyState === WebSocket.OPEN) {
+        if (event.event === 'transcript.partial' && streamSid && plivo.readyState === WebSocket.OPEN) {
           generation += 1;
-          exotel.send(JSON.stringify({ event: 'clear', stream_sid: streamSid }));
+          plivo.send(JSON.stringify({ event: 'clearAudio', streamId: streamSid }));
         } else if (event.event === 'transcript.final' && event.text?.trim()) {
           handleTranscript(event.text.trim());
         } else if (event.event === 'error') {
           console.error(JSON.stringify({ event: 'sarvam_stream_error', callId, code: event.code, message: event.message }));
-          if (event.is_fatal) exotel.close(1011, 'Speech recognition failed');
+          if (event.is_fatal) plivo.close(1011, 'Speech recognition failed');
         }
       });
 
       sarvam.on('error', (error) => {
         console.error(JSON.stringify({ event: 'sarvam_stream_connection_failed', callId, message: error.message }));
-        exotel.close(1011, 'Speech recognition connection failed');
+        plivo.close(1011, 'Speech recognition connection failed');
       });
 
       sarvam.on('close', () => {
-        if (exotel.readyState === WebSocket.OPEN) exotel.close(1011, 'Speech recognition disconnected');
+        if (plivo.readyState === WebSocket.OPEN) plivo.close(1011, 'Speech recognition disconnected');
       });
 
-      exotel.on('message', (raw) => {
-        let event: ExotelEvent;
+      plivo.on('message', (raw) => {
+        let event: PlivoEvent;
         try {
-          event = parseJson<ExotelEvent>(raw);
+          event = parseJson<PlivoEvent>(raw);
         } catch {
-          console.error(JSON.stringify({ event: 'exotel_stream_message_invalid', callId }));
-          exotel.close(1003, 'Invalid stream event');
+          console.error(JSON.stringify({ event: 'plivo_stream_message_invalid', callId }));
+          plivo.close(1003, 'Invalid stream event');
           return;
         }
 
         if (event.event === 'start') {
-          streamSid = event.start?.stream_sid ?? event.stream_sid ?? '';
+          streamSid = event.start?.streamId ?? '';
           if (!streamSid) {
-            exotel.close(1008, 'Call stream ID is missing');
-            return;
-          }
-          if (event.start?.media_format?.sample_rate !== '8000') {
-            exotel.close(1008, 'Only 8 kHz audio is supported');
+            plivo.close(1008, 'Call stream ID is missing');
             return;
           }
           hasStarted = true;
           greetWhenReady();
         } else if (event.event === 'media' && event.media?.payload) {
           if (sarvam.readyState === WebSocket.OPEN) {
-            sarvam.send(JSON.stringify({ event: 'audio_input', audio: event.media.payload }));
+            const mulaw = Buffer.from(event.media.payload, 'base64');
+            sarvam.send(JSON.stringify({ event: 'audio_input', audio: mulawToPcm(mulaw).toString('base64') }));
           } else if (audioQueue.length < 20) {
-            audioQueue.push(event.media.payload);
+            audioQueue.push(mulawToPcm(Buffer.from(event.media.payload, 'base64')).toString('base64'));
           } else {
             console.error(JSON.stringify({ event: 'sarvam_audio_queue_full', callId }));
-            exotel.close(1013, 'Speech recognition is overloaded');
+            plivo.close(1013, 'Speech recognition is overloaded');
           }
         } else if (event.event === 'stop') {
-          exotel.close(1000, 'Call ended');
+          void finalizeCall();
+          plivo.close(1000, 'Call ended');
         }
       });
 
-      exotel.on('close', () => {
+      plivo.on('close', () => {
         sarvam.close();
+        void finalizeCall();
         void redis.del(`agent-call:${callId}`);
       });
-      exotel.on('error', (error) => {
-        console.error(JSON.stringify({ event: 'exotel_stream_error', callId, message: error.message }));
+      plivo.on('error', (error) => {
+        console.error(JSON.stringify({ event: 'plivo_stream_error', callId, message: error.message }));
         sarvam.close();
+        void finalizeCall('PROVIDER_FAILED');
       });
     }).catch((error: unknown) => {
       console.error(JSON.stringify({ event: 'agent_call_context_failed', callId, message: error instanceof Error ? error.message : 'unknown error' }));
-      exotel.close(1011, 'Call context could not be loaded');
+      plivo.close(1011, 'Call context could not be loaded');
     });
   });
 

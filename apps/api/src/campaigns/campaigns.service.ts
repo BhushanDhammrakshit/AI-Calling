@@ -160,23 +160,18 @@ export class CampaignsService implements OnModuleDestroy {
 
   private assertProviderConfiguration() {
     const required = [
-      'EXOTEL_ACCOUNT_SID',
-      'EXOTEL_API_KEY',
-      'EXOTEL_API_TOKEN',
-      'EXOTEL_CALLER_ID',
-      'EXOTEL_HOST',
+      'PLIVO_AUTH_ID',
+      'PLIVO_AUTH_TOKEN',
+      'PLIVO_CALLER_ID',
       'AGENTSTREAM_PUBLIC_URL',
       'AGENTSTREAM_SECRET',
       'SARVAM_API_KEY',
-      'EXOTEL_CALLBACK_SECRET',
+      'PLIVO_CALLBACK_SECRET',
       'API_PUBLIC_URL',
     ];
     const missing = required.filter((key) => !process.env[key]);
     if (missing.length) {
       throw new ServiceUnavailableException(`Calling is not configured. Missing environment variables: ${missing.join(', ')}`);
-    }
-    if (!['api.in.exotel.com', 'api.exotel.com'].includes(process.env.EXOTEL_HOST ?? '')) {
-      throw new ServiceUnavailableException('EXOTEL_HOST must be api.in.exotel.com or api.exotel.com');
     }
     if (!process.env.AGENTSTREAM_PUBLIC_URL?.startsWith('wss://')) {
       throw new ServiceUnavailableException('AGENTSTREAM_PUBLIC_URL must be a public wss:// URL');
@@ -184,8 +179,8 @@ export class CampaignsService implements OnModuleDestroy {
     if ((process.env.AGENTSTREAM_SECRET?.length ?? 0) < 32) {
       throw new ServiceUnavailableException('AGENTSTREAM_SECRET must contain at least 32 characters');
     }
-    if ((process.env.EXOTEL_CALLBACK_SECRET?.length ?? 0) < 32) {
-      throw new ServiceUnavailableException('EXOTEL_CALLBACK_SECRET must contain at least 32 characters');
+    if ((process.env.PLIVO_CALLBACK_SECRET?.length ?? 0) < 32) {
+      throw new ServiceUnavailableException('PLIVO_CALLBACK_SECRET must contain at least 32 characters');
     }
     if (!process.env.API_PUBLIC_URL?.startsWith('https://')) {
       throw new ServiceUnavailableException('API_PUBLIC_URL must be a public https:// URL');

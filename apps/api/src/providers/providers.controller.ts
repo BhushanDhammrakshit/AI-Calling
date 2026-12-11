@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Post, Query, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Header, Post, Query, UnauthorizedException } from '@nestjs/common';
 import { CallStatus } from '@prisma/client';
 import { createHmac, timingSafeEqual } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
@@ -16,9 +16,34 @@ const providerStatuses: Record<string, CallStatus> = {
   cancelled: CallStatus.CANCELLED,
 };
 
-@Controller('providers/exotel')
+@Controller('providers/plivo')
 export class ProvidersController {
   constructor(private readonly prisma: PrismaService) {}
+
+  @Public()
+  @Post('answer')
+  @Header('Content-Type', 'application/xml')
+  answer(
+    @Query('callId') callId: string,
+    @Query('signature') signature: string,
+  ): string {
+    this.verifyCallback(callId, signature);
+    const streamUrl = new URL(process.env.AGENTSTREAM_PUBLIC_URL ?? '');
+    const streamSignature = createHmac('sha256', process.env.AGENTSTREAM_SECRET ?? '')
+      .update(callId)
+      .digest('hex');
+    streamUrl.searchParams.set('callId', callId);
+    streamUrl.searchParams.set('signature', streamSignature);
+
+    return [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<Response>',
+      '  <Stream bidirectional="true" keepCallAlive="true" contentType="audio/x-mulaw;rate=8000">',
+      `    ${this.escapeXml(streamUrl.toString())}`,
+      '  </Stream>',
+      '</Response>',
+    ].join('');
+  }
 
   @Public()
   @Post('callback')
@@ -27,22 +52,10 @@ export class ProvidersController {
     @Query('signature') signature: string,
     @Body() body: Record<string, unknown>,
   ) {
-    const secret = process.env.EXOTEL_CALLBACK_SECRET;
-    if (!secret) throw new UnauthorizedException('Provider callbacks are not configured');
+    this.verifyCallback(callId, signature);
 
-    const expected = createHmac('sha256', secret).update(callId ?? '').digest();
-    let received: Buffer;
-    try {
-      received = Buffer.from(signature ?? '', 'hex');
-    } catch {
-      throw new UnauthorizedException('Invalid provider callback signature');
-    }
-    if (expected.length !== received.length || !timingSafeEqual(expected, received)) {
-      throw new UnauthorizedException('Invalid provider callback signature');
-    }
-
-    const providerCallId = this.readValue(body, 'CallSid', 'call_sid');
-    const rawStatus = this.readValue(body, 'CallStatus', 'Status', 'status')?.toLowerCase();
+    const providerCallId = this.readValue(body, 'CallUUID', 'call_uuid');
+    const rawStatus = this.readValue(body, 'CallStatus', 'status')?.toLowerCase();
     const status = rawStatus ? providerStatuses[rawStatus] : undefined;
     if (!callId || !providerCallId || !status) {
       throw new BadRequestException('Callback is missing a call ID or supported status');
@@ -50,10 +63,10 @@ export class ProvidersController {
 
     const terminal = ['COMPLETED', 'FAILED', 'BUSY', 'NO_ANSWER', 'CANCELLED'].includes(status);
     const answered = ['IN_PROGRESS', 'COMPLETED'].includes(status);
-    const durationValue = this.readValue(body, 'CallDuration', 'Duration', 'duration');
+    const durationValue = this.readValue(body, 'BillDuration', 'Duration', 'duration');
     const duration = durationValue ? Number(durationValue) : undefined;
     const call = await this.prisma.call.findFirst({
-      where: { id: callId, providerCallId },
+      where: { id: callId },
       select: { id: true, tenantId: true, campaignId: true },
     });
     if (!call) {
@@ -63,11 +76,29 @@ export class ProvidersController {
     await this.prisma.call.update({
       where: { id: call.id },
       data: {
+        providerCallId,
         status,
         ...(terminal ? { endedAt: new Date() } : {}),
         ...(answered ? { startedAt: new Date() } : {}),
         ...(duration !== undefined && Number.isInteger(duration) && duration >= 0
           ? { durationSeconds: duration }
+          : {}),
+        ...(terminal && status !== CallStatus.COMPLETED
+          ? {
+              outcomeAt: new Date(),
+              outcomeProcessedAt: new Date(),
+              outcomeType: status === CallStatus.FAILED
+                ? 'PROVIDER_FAILED'
+                : status === CallStatus.BUSY || status === CallStatus.NO_ANSWER
+                  ? 'NO_RESPONSE'
+                  : 'OTHER',
+              outcome: status === CallStatus.FAILED
+                ? 'provider failed'
+                : status === CallStatus.BUSY || status === CallStatus.NO_ANSWER
+                  ? 'no response'
+                  : 'other',
+              summary: `The provider ended the call with status ${status.toLowerCase().replaceAll('_', ' ')}.`,
+            }
           : {}),
       },
     });
@@ -97,5 +128,24 @@ export class ProvidersController {
       if (typeof value === 'number') return String(value);
     }
     return undefined;
+  }
+
+  private verifyCallback(callId: string, signature: string): void {
+    const secret = process.env.PLIVO_CALLBACK_SECRET;
+    if (!secret) throw new UnauthorizedException('Provider callbacks are not configured');
+    const expected = createHmac('sha256', secret).update(callId ?? '').digest();
+    const received = Buffer.from(signature ?? '', 'hex');
+    if (expected.length !== received.length || !timingSafeEqual(expected, received)) {
+      throw new UnauthorizedException('Invalid provider callback signature');
+    }
+  }
+
+  private escapeXml(value: string): string {
+    return value
+      .replaceAll('&', '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;')
+      .replaceAll('"', '&quot;')
+      .replaceAll("'", '&apos;');
   }
 }

@@ -14,7 +14,10 @@ export class OperationsService {
   findFollowUps(tenantId: string) {
     return this.prisma.followUp.findMany({
       where: { tenantId },
-      include: { customer: { select: { id: true, customerName: true, mobileNumber: true } } },
+      include: {
+        customer: { select: { id: true, customerName: true, mobileNumber: true } },
+        call: { select: { id: true, outcome: true, outcomeType: true, summary: true } },
+      },
       orderBy: [{ status: 'asc' }, { dueAt: 'asc' }],
       take: 200,
     });
@@ -23,7 +26,10 @@ export class OperationsService {
   findCommitments(tenantId: string) {
     return this.prisma.paymentCommitment.findMany({
       where: { tenantId },
-      include: { customer: { select: { id: true, customerName: true, mobileNumber: true } } },
+      include: {
+        customer: { select: { id: true, customerName: true, mobileNumber: true } },
+        call: { select: { id: true, outcome: true, outcomeType: true, summary: true } },
+      },
       orderBy: [{ status: 'asc' }, { promisedAt: 'desc' }],
       take: 200,
     });
