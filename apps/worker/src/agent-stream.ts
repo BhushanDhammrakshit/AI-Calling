@@ -244,6 +244,21 @@ function fallbackSpeech(stage: ConversationStage, context: AgentCallContext): st
   return 'कृपया थोडक्यात स्पष्ट करा.';
 }
 
+function fallbackStructuredResponse(
+  stage: ConversationStage,
+  context: AgentCallContext,
+): StructuredAiResponse {
+  return {
+    speech_text: fallbackSpeech(stage, context),
+    intent: stage === 'GREETING' ? 'GREETING' : 'UNCLEAR_RESPONSE',
+    payment_date: null,
+    payment_reason: null,
+    call_status: 'CONVERSATION_COMPLETED',
+    next_action: 'wait',
+    requires_followup: false,
+  };
+}
+
 function startSarvamSocket(context: AgentCallContext): WebSocket {
   const apiKey = process.env.SARVAM_API_KEY;
   if (!apiKey) throw new Error('SARVAM_API_KEY is not configured');
@@ -375,11 +390,15 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           { role: 'system', content: prompt },
           { role: 'user', content: customerText || 'Begin the call now.' },
         ]);
-        if (intentHint && modelResponse) modelResponse.intent = intentHint;
+        const fallbackStage = currentStage === 'WAITING_FOR_CUSTOMER'
+          ? 'PAYMENT_REMINDER'
+          : currentStage;
+        const safeModelResponse = modelResponse ?? fallbackStructuredResponse(fallbackStage, context);
+        if (intentHint) safeModelResponse.intent = intentHint;
         const result = applyConversationTurn(
           currentStage,
           customerText,
-          modelResponse,
+          safeModelResponse,
           new Date(),
           timeZone,
           extensionLimit,
@@ -411,7 +430,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
               currentStage = 'COMPLETED';
               requiresFollowup = true;
               followUpReason = 'Customer did not respond.';
-              void persistWorkflow(currentStage, response, true, CallOutcome.OPTED_OUT).then(() => reply(response, true));
+              void persistWorkflow(currentStage, response, true, CallOutcome.NO_RESPONSE).then(() => reply(response, true));
             }
           }, silenceTimeoutMs);
         }

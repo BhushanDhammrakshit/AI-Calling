@@ -88,7 +88,7 @@ export async function analyzeCallOutcome(
             content: [
               'Analyze a completed customer outreach call.',
               'Return only JSON with keys: outcomeType, summary, promisedAmount, promisedAt, followUpAt.',
-              'outcomeType must be one of PROMISE_TO_PAY, PAYMENT_DISPUTED, CALLBACK_REQUESTED, INFORMATION_PROVIDED, NO_RESPONSE, OPTED_OUT, PROVIDER_FAILED, OTHER.',
+              'outcomeType must be one of PAYMENT_COMMITTED, PAYMENT_CLAIMED_PAID, CUSTOMER_REFUSED, REQUIRES_REVIEW, FOLLOW_UP_REQUIRED, NO_RESPONSE, CALL_DISCONNECTED, CONVERSATION_COMPLETED, OPTED_OUT, PROVIDER_FAILED, OTHER.',
               'Use null for unavailable values. Use ISO-8601 dates. Do not invent a promise, amount, or date.',
               'The summary must be concise and factual. Never include secrets or payment credentials.',
             ].join(' '),

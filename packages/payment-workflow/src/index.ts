@@ -55,6 +55,7 @@ export interface WorkflowContext {
 export interface StructuredAiResponse {
   speech_text: string;
   intent: CustomerIntent;
+  next_stage?: ConversationStage;
   payment_date: string | null;
   payment_reason: string | null;
   call_status: PaymentOutcome;
@@ -232,10 +233,24 @@ export function resolvePaymentDate(
         : monthNamesIndian[match[2]];
     const year = (dayFirst ? match[3] : match[3]) ? Number(match[3]) : parts.year;
     if (month !== undefined && day >= 1 && day <= 31) {
-      resolved = utcDate(year, month, day);
-      if (!match[3] && resolved.getTime() < today.getTime()) {
+      const candidate = utcDate(year, month, day);
+      if (candidate.getUTCFullYear() === year && candidate.getUTCMonth() === month && candidate.getUTCDate() === day) {
+        resolved = candidate;
+      }
+      if (resolved && !match[3] && resolved.getTime() < today.getTime()) {
         resolved = utcDate(year + 1, month, day);
       }
+    }
+  }
+
+  const explicitIndianDay = normalized.match(/(?:^|\s)(\d{1,2})(?:\s*)(?:तारीख|तारख|तारखेपर्यंत|तारीखपर्यंत)(?:$|\s)/);
+  if (explicitIndianDay) {
+    const day = Number(explicitIndianDay[1]);
+    const candidate = utcDate(parts.year, parts.month, day);
+    if (candidate.getUTCFullYear() === parts.year && candidate.getUTCMonth() === parts.month && candidate.getUTCDate() === day) {
+      resolved = candidate.getTime() < today.getTime()
+        ? utcDate(parts.year, parts.month + 1, day)
+        : candidate;
     }
   }
 
@@ -270,27 +285,37 @@ function safeSpeech(value: unknown, fallback: string): string {
 function parseStructuredResponse(raw: string): StructuredAiResponse {
   const cleaned = raw.trim().replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
   const parsed = JSON.parse(cleaned) as Record<string, unknown>;
-  const intent = customerIntents.includes(parsed.intent as CustomerIntent)
-    ? parsed.intent as CustomerIntent
-    : 'UNCLEAR_RESPONSE';
-  const callStatus = paymentOutcomes.includes(parsed.call_status as PaymentOutcome)
-    ? parsed.call_status as PaymentOutcome
-    : 'CONVERSATION_COMPLETED';
-  const nextAction = parsed.next_action === 'wait' || parsed.next_action === 'end_call'
-    ? parsed.next_action
-    : 'continue';
+  if (!customerIntents.includes(parsed.intent as CustomerIntent)) {
+    throw new Error('Invalid customer intent');
+  }
+  if (!paymentOutcomes.includes(parsed.call_status as PaymentOutcome)) {
+    throw new Error('Invalid payment outcome');
+  }
+  if (
+    parsed.next_action !== 'continue' &&
+    parsed.next_action !== 'wait' &&
+    parsed.next_action !== 'end_call'
+  ) {
+    throw new Error('Invalid next action');
+  }
+  if (typeof parsed.requires_followup !== 'boolean') {
+    throw new Error('Invalid follow-up flag');
+  }
   return {
     speech_text: safeSpeech(parsed.speech_text, ''),
-    intent,
+    intent: parsed.intent as CustomerIntent,
+    next_stage: conversationStages.includes(parsed.next_stage as ConversationStage)
+      ? parsed.next_stage as ConversationStage
+      : undefined,
     payment_date: typeof parsed.payment_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(parsed.payment_date)
       ? parsed.payment_date
       : null,
     payment_reason: typeof parsed.payment_reason === 'string' && parsed.payment_reason.trim()
       ? parsed.payment_reason.trim().slice(0, 1000)
       : null,
-    call_status: callStatus,
-    next_action: nextAction,
-    requires_followup: parsed.requires_followup === true,
+    call_status: parsed.call_status as PaymentOutcome,
+    next_action: parsed.next_action,
+    requires_followup: parsed.requires_followup,
   };
 }
 
@@ -304,7 +329,7 @@ export function parseStructuredAiResponse(raw: string): StructuredAiResponse | n
 }
 
 export function buildSystemPrompt(context: WorkflowContext): string {
-  return `You are an AI payment reminder calling agent. Follow the predefined conversation flow strictly. Do not conduct open-ended conversations or skip steps.
+  return `You are the conversational AI for a payment reminder call. You control the conversation and choose the next conversation stage. The backend validates dates and stores outcomes.
 
 **BUSINESS CONTEXT**
 
@@ -317,7 +342,7 @@ export function buildSystemPrompt(context: WorkflowContext): string {
 - Current conversation stage: ${JSON.stringify(context.flowStage)}
 **CORE RULES**
 
-1. Follow the conversation stages in order. Never skip a stage or repeatedly push for payment.
+1. Use the conversation history and current stage to decide the most natural next response and next_stage.
 2. Keep spoken responses short, natural, polite, and conversational. Prefer 5–15 words.
 3. Speak in the customer's language, preferably Marathi or Hindi when appropriate.
 4. Ask only one question at a time. Listen after every question.
@@ -331,6 +356,12 @@ export function buildSystemPrompt(context: WorkflowContext): string {
 12. PAYMENT_REFUSAL requires a clear refusal or inability to pay.
 13. CALLBACK_REQUEST requires an explicit request to be contacted again.
 14. If the meaning is ambiguous, choose UNCLEAR_RESPONSE rather than guessing.
+15. Never repeat the previous assistant response. Answer the customer's latest message directly.
+16. When a customer asks a question, answer it from verified customer details or the knowledge base, then continue the payment conversation.
+17. When a customer gives a date, acknowledge it naturally and end the call after the commitment is recorded.
+18. When a customer gives a reason, acknowledge it naturally and ask for their expected payment date.
+19. When a customer refuses, ask for the reason without arguing.
+20. When a customer says payment is already complete, acknowledge it and request supervisor verification.
 **CONVERSATION FLOW**
 
 **STAGE 1 — GREETING**
@@ -402,6 +433,7 @@ For every response, return structured information containing:
 
 - speech_text: Exact sentence to speak to the customer.
 - intent: Customer's detected intent.
+- next_stage: The stage the conversation should move to next.
 - payment_date: Resolved date in YYYY-MM-DD format, or null.
 - payment_reason: Customer's stated reason, or null.
 - call_status: Current outcome of the call.
@@ -439,7 +471,6 @@ export function applyConversationTurn(
   extensionLimit: number,
   existingReason: string | null,
 ): WorkflowResult {
-  const intent = modelResponse?.intent ?? 'UNCLEAR_RESPONSE';
   const customerDate = resolvePaymentDate(customerText, callDate, timeZone, extensionLimit);
   const modelDate = modelResponse?.payment_date
     ? resolvePaymentDate(modelResponse.payment_date, callDate, timeZone, extensionLimit)
@@ -447,10 +478,19 @@ export function applyConversationTurn(
   const dateResolution = customerDate.date || customerDate.ambiguous || customerDate.inPast
     ? customerDate
     : modelDate;
+  let intent = modelResponse?.intent ?? 'UNCLEAR_RESPONSE';
+  if (
+    (intent === 'UNCLEAR_RESPONSE' || intent === 'OTHER') &&
+    dateResolution.date &&
+    !dateResolution.inPast
+  ) {
+    intent = 'PAYMENT_COMMITMENT';
+  }
   const reason = intent === 'PAYMENT_DELAY_REASON'
     ? modelResponse?.payment_reason?.trim() || customerText.trim()
     : modelResponse?.payment_reason?.trim() || existingReason;
   const fallback = modelResponse?.speech_text || 'कृपया थोडक्यात स्पष्ट करा.';
+  const modelStage = modelResponse?.next_stage;
 
   if (!customerText.trim() && stage === 'GREETING') {
     return {
@@ -475,7 +515,7 @@ export function applyConversationTurn(
 
   if (intent === 'GREETING') {
     return {
-      stage: stage === 'GREETING' ? 'WAITING_FOR_CUSTOMER' : stage,
+      stage: modelStage ?? (stage === 'GREETING' ? 'WAITING_FOR_CUSTOMER' : stage),
       response: {
         speech_text: fallback,
         intent,
@@ -496,7 +536,7 @@ export function applyConversationTurn(
 
   if (intent === 'NO_RESPONSE') {
     return {
-      stage: stage === 'WAITING_FOR_CUSTOMER' ? 'PAYMENT_REMINDER' : stage,
+      stage: modelStage ?? (stage === 'WAITING_FOR_CUSTOMER' ? 'PAYMENT_REMINDER' : stage),
       response: {
         speech_text: fallback,
         intent,
@@ -516,9 +556,29 @@ export function applyConversationTurn(
   }
 
   if (intent === 'ACKNOWLEDGEMENT') {
-    const readyForReminder = stage === 'WAITING_FOR_CUSTOMER';
     return {
-      stage: readyForReminder ? 'PAYMENT_REMINDER' : stage,
+      stage: modelStage ?? (stage === 'WAITING_FOR_CUSTOMER' ? 'PAYMENT_REMINDER' : stage),
+      response: {
+        speech_text: fallback,
+        intent,
+        payment_date: null,
+        payment_reason: reason,
+        call_status: 'CONVERSATION_COMPLETED',
+        next_action: 'wait',
+        requires_followup: false,
+      },
+      promisedPaymentDate: null,
+      paymentReason: reason,
+      requiresFollowup: false,
+      followUpReason: null,
+      paymentClaimedPaid: false,
+      completed: false,
+    };
+  }
+
+  if (intent === 'OTHER' && stage === 'WAITING_FOR_CUSTOMER') {
+    return {
+      stage: modelStage ?? 'PAYMENT_REMINDER',
       response: {
         speech_text: fallback,
         intent,
@@ -538,13 +598,10 @@ export function applyConversationTurn(
   }
 
   if (intent === 'QUESTION') {
-    const resumeStage = stage === 'GREETING' || stage === 'WAITING_FOR_CUSTOMER'
-      ? 'PAYMENT_REMINDER'
-      : stage === 'ANSWERING_QUESTION'
-        ? 'PAYMENT_REMINDER'
-        : stage;
     return {
-      stage: resumeStage,
+      stage: modelStage ?? (stage === 'GREETING' || stage === 'WAITING_FOR_CUSTOMER'
+        ? 'PAYMENT_REMINDER'
+        : stage),
       response: {
         speech_text: fallback,
         intent,
@@ -593,7 +650,7 @@ export function applyConversationTurn(
 
   if (intent === 'PAYMENT_REFUSAL') {
     return {
-      stage: 'COLLECTING_REASON',
+      stage: modelStage ?? 'COLLECTING_REASON',
       response: {
         speech_text: fallback,
         intent,
@@ -614,7 +671,7 @@ export function applyConversationTurn(
 
   if (intent === 'PAYMENT_DELAY_REASON') {
     return {
-      stage: 'COLLECTING_PAYMENT_DATE',
+      stage: modelStage ?? 'COLLECTING_PAYMENT_DATE',
       response: {
         speech_text: fallback,
         intent,
@@ -681,7 +738,7 @@ export function applyConversationTurn(
   }
 
   return {
-    stage,
+    stage: modelStage ?? stage,
     response: {
       speech_text: fallback,
       intent,

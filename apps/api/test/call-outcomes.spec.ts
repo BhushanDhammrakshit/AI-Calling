@@ -168,4 +168,62 @@ describe('finalizeCallOutcome', () => {
       }),
     });
   });
+
+  it('persists silence as NO_RESPONSE instead of an opt-out', async () => {
+    const tx = {
+      call: {
+        findFirst: jest.fn().mockResolvedValue({ outcomeProcessedAt: null }),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      paymentCommitment: {
+        findFirst: jest.fn(),
+        create: jest.fn(),
+      },
+      followUp: {
+        findFirst: jest
+          .fn()
+          .mockResolvedValueOnce(null)
+          .mockResolvedValueOnce({ dueAt: new Date('2026-12-12T10:00:00.000Z') }),
+        create: jest.fn().mockResolvedValue({ id: 'follow-up-1' }),
+      },
+      customer: {
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+    };
+    const prisma = {
+      call: {
+        findFirst: jest.fn().mockResolvedValue({
+          outcomeProcessedAt: null,
+          endedAt: new Date('2026-12-11T12:00:00.000Z'),
+          outcomeType: CallOutcome.NO_RESPONSE,
+          customer: { pendingAmount: { toNumber: () => 5000 } },
+        }),
+      },
+      $transaction: jest.fn((callback: (transaction: typeof tx) => unknown) => callback(tx)),
+    };
+
+    await finalizeCallOutcome(prisma as never, {
+      callId: 'call-1',
+      tenantId: 'tenant-1',
+      customerId: 'customer-1',
+      messages: [],
+      fallbackOutcome: CallOutcome.NO_RESPONSE,
+      workflowOutcome: {
+        conversationStage: 'COMPLETED',
+        promisedPaymentDate: null,
+        paymentReason: null,
+        paymentClaimedPaid: false,
+        requiresFollowup: true,
+        followUpReason: 'Customer did not respond.',
+      },
+    });
+
+    expect(tx.call.updateMany).toHaveBeenCalledWith({
+      where: { id: 'call-1', tenantId: 'tenant-1' },
+      data: expect.objectContaining({
+        outcomeType: CallOutcome.NO_RESPONSE,
+        conversationStage: 'COMPLETED',
+      }),
+    });
+  });
 });

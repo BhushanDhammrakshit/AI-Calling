@@ -48,6 +48,44 @@ describe('payment reminder conversation workflow', () => {
     expect(resolvePaymentDate('१५ दिसंबर', callDate, timeZone, 30).date).toBe('2026-12-15');
   });
 
+  it('resolves a bare Marathi day in the current month', () => {
+    expect(resolvePaymentDate('१२ तारखेपर्यंत', callDate, timeZone, 30).date).toBe('2026-12-12');
+  });
+
+  it('commits to a valid date even when the model labels the response as unclear', () => {
+    const result = applyConversationTurn(
+      'PAYMENT_REMINDER',
+      '१२ डिसेंबर',
+      response('UNCLEAR_RESPONSE'),
+      callDate,
+      timeZone,
+      30,
+      null,
+    );
+
+    expect(result.promisedPaymentDate).toBe('2026-12-12');
+    expect(result.response.call_status).toBe('PAYMENT_COMMITTED');
+    expect(result.completed).toBe(true);
+  });
+
+  it('uses the next stage selected by the LLM', () => {
+    const result = applyConversationTurn(
+      'PAYMENT_REMINDER',
+      'I need to explain my situation.',
+      response('PAYMENT_DELAY_REASON', {
+        next_stage: 'COLLECTING_PAYMENT_DATE',
+        payment_reason: 'My income has been delayed.',
+      }),
+      callDate,
+      timeZone,
+      30,
+      null,
+    );
+
+    expect(result.stage).toBe('COLLECTING_PAYMENT_DATE');
+    expect(result.paymentReason).toBe('My income has been delayed.');
+  });
+
   it('resolves day after tomorrow', () => {
     expect(resolvePaymentDate('day after tomorrow', callDate, timeZone, 30).date).toBe('2026-12-13');
   });
@@ -206,6 +244,18 @@ describe('payment reminder conversation workflow', () => {
     expect(parseStructuredAiResponse('{"speech_text":')).toBeNull();
   });
 
+  it('rejects structured output with an unknown intent', () => {
+    expect(parseStructuredAiResponse(JSON.stringify({
+      speech_text: 'ठीक आहे.',
+      intent: 'UNKNOWN',
+      payment_date: null,
+      payment_reason: null,
+      call_status: 'CONVERSATION_COMPLETED',
+      next_action: 'wait',
+      requires_followup: false,
+    }))).toBeNull();
+  });
+
   it('handles a customer disconnect as a separate call outcome', () => {
     const result = applyConversationTurn(
       'PAYMENT_REMINDER',
@@ -218,6 +268,29 @@ describe('payment reminder conversation workflow', () => {
     );
     expect(result.stage).toBe('PAYMENT_REMINDER');
     expect(result.completed).toBe(false);
+  });
+
+  it('moves from greeting silence to the payment reminder without completing the call', () => {
+    const result = applyConversationTurn(
+      'WAITING_FOR_CUSTOMER',
+      'No customer response was captured.',
+      response('NO_RESPONSE'),
+      callDate,
+      timeZone,
+      30,
+      null,
+    );
+
+    expect(result.stage).toBe('PAYMENT_REMINDER');
+    expect(result.response.next_action).toBe('wait');
+    expect(result.completed).toBe(false);
+  });
+
+  it('rejects impossible calendar dates instead of normalizing them', () => {
+    const result = resolvePaymentDate('February 31', callDate, timeZone, 30);
+
+    expect(result.date).toBeNull();
+    expect(result.ambiguous).toBe(false);
   });
 
   it('moves from waiting to the reminder when the customer is ready to listen', () => {
@@ -347,6 +420,21 @@ describe('payment reminder conversation workflow', () => {
     );
 
     expect(result.stage).toBe('COLLECTING_PAYMENT_DATE');
+    expect(result.completed).toBe(false);
+  });
+
+  it('continues to the payment reminder after an unrelated response in the waiting stage', () => {
+    const result = applyConversationTurn(
+      'WAITING_FOR_CUSTOMER',
+      'I am busy right now.',
+      response('OTHER'),
+      callDate,
+      timeZone,
+      30,
+      null,
+    );
+
+    expect(result.stage).toBe('PAYMENT_REMINDER');
     expect(result.completed).toBe(false);
   });
 });

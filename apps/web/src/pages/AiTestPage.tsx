@@ -55,6 +55,7 @@ interface FinishResult {
 interface StructuredResult {
   speech_text: string;
   intent: string;
+  next_stage?: string;
   payment_date: string | null;
   payment_reason: string | null;
   call_status: string;
