@@ -153,7 +153,7 @@ export default function AiTestPage() {
   const languageRef = useRef('English');
   const messagesRef = useRef<ConversationMessage[]>([]);
   const silenceTimerRef = useRef<number | undefined>(undefined);
-  const silenceTimeoutMsRef = useRef(2500);
+  const silenceTimeoutMsRef = useRef(8000);
 
   const customersQuery = useQuery({
     queryKey: ['ai-test-customers'],

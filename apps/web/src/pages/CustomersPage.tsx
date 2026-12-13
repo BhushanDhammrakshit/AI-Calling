@@ -17,10 +17,15 @@ interface Customer {
   customerName: string;
   mobileNumber: string;
   email: string | null;
+  preferredLanguage: string | null;
+  contractNumber: string | null;
+  contractAmount: string | null;
   pendingAmount: string | null;
   dueDate: string | null;
   paymentStatus: PaymentStatus;
   consentStatus: string | null;
+  consentSource: string | null;
+  customerNotes: string | null;
   createdAt: string;
 }
 
@@ -37,22 +42,28 @@ interface NewCustomer {
   email: string;
   preferredLanguage: string;
   contractNumber: string;
+  contractAmount: string;
   pendingAmount: string;
   dueDate: string;
+  paymentStatus: PaymentStatus;
   consentStatus: string;
   consentSource: string;
+  customerNotes: string;
 }
 
 interface CustomerPayload {
   customerName: string;
   mobileNumber: string;
-  email?: string;
-  preferredLanguage?: string;
-  contractNumber?: string;
-  pendingAmount?: number;
-  dueDate?: string;
-  consentStatus?: string;
-  consentSource?: string;
+  email?: string | null;
+  preferredLanguage?: string | null;
+  contractNumber?: string | null;
+  contractAmount?: number | null;
+  pendingAmount?: number | null;
+  dueDate?: string | null;
+  paymentStatus?: PaymentStatus;
+  consentStatus?: string | null;
+  consentSource?: string | null;
+  customerNotes?: string | null;
 }
 
 const initialForm: NewCustomer = {
@@ -61,10 +72,13 @@ const initialForm: NewCustomer = {
   email: '',
   preferredLanguage: 'Hindi',
   contractNumber: '',
+  contractAmount: '',
   pendingAmount: '',
   dueDate: '',
+  paymentStatus: 'PENDING',
   consentStatus: 'UNVERIFIED',
   consentSource: '',
+  customerNotes: '',
 };
 
 const paymentStatuses: PaymentStatus[] = [
@@ -80,6 +94,7 @@ export default function CustomersPage() {
   const queryClient = useQueryClient();
   const [search, setSearch] = useState('');
   const [showForm, setShowForm] = useState(false);
+  const [editingCustomerId, setEditingCustomerId] = useState<string | null>(null);
   const [form, setForm] = useState(initialForm);
   const [formError, setFormError] = useState('');
   const [importMessage, setImportMessage] = useState('');
@@ -89,16 +104,17 @@ export default function CustomersPage() {
     queryFn: () => apiRequest<CustomerList>(`/customers?page=1&pageSize=50&search=${encodeURIComponent(search)}`),
   });
 
-  const createCustomer = useMutation({
-    mutationFn: (customer: CustomerPayload) =>
-      apiRequest<Customer>('/customers', {
-        method: 'POST',
+  const saveCustomer = useMutation({
+    mutationFn: ({ customerId, customer }: { customerId: string | null; customer: CustomerPayload }) =>
+      apiRequest<Customer>(customerId ? `/customers/${customerId}` : '/customers', {
+        method: customerId ? 'PUT' : 'POST',
         body: JSON.stringify(customer),
       }),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ['customers'] });
       await queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] });
       setForm(initialForm);
+      setEditingCustomerId(null);
       setShowForm(false);
     },
   });
@@ -128,17 +144,65 @@ export default function CustomersPage() {
     event.preventDefault();
     setFormError('');
     try {
-      await createCustomer.mutateAsync({
-        ...form,
-        email: form.email || undefined,
-        contractNumber: form.contractNumber || undefined,
-        pendingAmount: form.pendingAmount ? Number(form.pendingAmount) : undefined,
-        dueDate: form.dueDate || undefined,
-        consentSource: form.consentSource || undefined,
+      await saveCustomer.mutateAsync({
+        customerId: editingCustomerId,
+        customer: {
+          ...form,
+          customerName: form.customerName.trim(),
+          mobileNumber: form.mobileNumber.trim(),
+          email: form.email.trim() || null,
+          preferredLanguage: form.preferredLanguage || null,
+          contractNumber: form.contractNumber.trim() || null,
+          contractAmount: form.contractAmount ? Number(form.contractAmount) : null,
+          pendingAmount: form.pendingAmount ? Number(form.pendingAmount) : null,
+          dueDate: form.dueDate || null,
+          customerNotes: form.customerNotes.trim() || null,
+          consentSource: form.consentSource.trim() || null,
+        },
       });
     } catch (caught) {
-      setFormError(caught instanceof Error ? caught.message : 'Unable to add customer');
+      setFormError(caught instanceof Error ? caught.message : 'Unable to save customer');
     }
+  }
+
+  function editCustomer(customer: Customer) {
+    setEditingCustomerId(customer.id);
+    setForm({
+      customerName: customer.customerName,
+      mobileNumber: customer.mobileNumber,
+      email: customer.email ?? '',
+      preferredLanguage: customer.preferredLanguage ?? 'Hindi',
+      contractNumber: customer.contractNumber ?? '',
+      contractAmount: customer.contractAmount ?? '',
+      pendingAmount: customer.pendingAmount ?? '',
+      dueDate: customer.dueDate?.slice(0, 10) ?? '',
+      paymentStatus: customer.paymentStatus,
+      consentStatus: customer.consentStatus ?? 'UNVERIFIED',
+      consentSource: customer.consentSource ?? '',
+      customerNotes: customer.customerNotes ?? '',
+    });
+    setFormError('');
+    setShowForm(true);
+  }
+
+  function updatePaymentStatus(value: string) {
+    const paymentStatus = paymentStatuses.find((status) => status === value);
+    if (paymentStatus) setForm((current) => ({ ...current, paymentStatus }));
+  }
+
+  function toggleCustomerForm() {
+    if (showForm) {
+      setShowForm(false);
+      setEditingCustomerId(null);
+      setForm(initialForm);
+      setFormError('');
+      return;
+    }
+
+    setEditingCustomerId(null);
+    setForm(initialForm);
+    setFormError('');
+    setShowForm(true);
   }
 
   async function importCsv(file: File | undefined) {
@@ -200,7 +264,7 @@ export default function CustomersPage() {
             </label>
             <button
               className="rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-700"
-              onClick={() => setShowForm((visible) => !visible)}
+              onClick={toggleCustomerForm}
               type="button"
             >
               {showForm ? 'Cancel' : 'Add customer'}
@@ -212,7 +276,7 @@ export default function CustomersPage() {
 
         {showForm && (
           <form onSubmit={submit} className="mt-6 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-            <h2 className="font-semibold text-slate-900">New customer</h2>
+            <h2 className="font-semibold text-slate-900">{editingCustomerId ? 'Edit customer' : 'New customer'}</h2>
             <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
               <label className="text-sm font-medium text-slate-700">Name
                 <input className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" maxLength={200} required value={form.customerName} onChange={(event) => setForm({ ...form, customerName: event.target.value })} />
@@ -236,8 +300,16 @@ export default function CustomersPage() {
               <label className="text-sm font-medium text-slate-700">Contract number
                 <input className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" maxLength={100} value={form.contractNumber} onChange={(event) => setForm({ ...form, contractNumber: event.target.value })} />
               </label>
+              <label className="text-sm font-medium text-slate-700">Contract amount (INR)
+                <input className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" type="number" min="0" step="0.01" value={form.contractAmount} onChange={(event) => setForm({ ...form, contractAmount: event.target.value })} />
+              </label>
               <label className="text-sm font-medium text-slate-700">Pending amount (INR)
                 <input className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" type="number" min="0" step="0.01" value={form.pendingAmount} onChange={(event) => setForm({ ...form, pendingAmount: event.target.value })} />
+              </label>
+              <label className="text-sm font-medium text-slate-700">Payment status
+                <select className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2" value={form.paymentStatus} onChange={(event) => updatePaymentStatus(event.target.value)}>
+                  {paymentStatuses.map((status) => <option key={status} value={status}>{status.replaceAll('_', ' ')}</option>)}
+                </select>
               </label>
               <label className="text-sm font-medium text-slate-700">Due date
                 <input className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" type="date" value={form.dueDate} onChange={(event) => setForm({ ...form, dueDate: event.target.value })} />
@@ -249,10 +321,13 @@ export default function CustomersPage() {
                   <option value="OPTED_OUT">Opted out</option>
                 </select>
               </label>
+              <label className="text-sm font-medium text-slate-700">Customer notes
+                <textarea className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" maxLength={2000} rows={2} value={form.customerNotes} onChange={(event) => setForm({ ...form, customerNotes: event.target.value })} />
+              </label>
             </div>
             {formError && <p role="alert" className="mt-4 text-sm text-red-700">{formError}</p>}
-            <button className="mt-4 rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60" type="submit" disabled={createCustomer.isPending}>
-              {createCustomer.isPending ? 'Saving...' : 'Save customer'}
+            <button className="mt-4 rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60" type="submit" disabled={saveCustomer.isPending}>
+              {saveCustomer.isPending ? 'Saving...' : editingCustomerId ? 'Save changes' : 'Save customer'}
             </button>
           </form>
         )}
@@ -282,7 +357,12 @@ export default function CustomersPage() {
                       <td className="px-3 py-3">{customer.paymentStatus.replaceAll('_', ' ')}</td>
                       <td className="px-3 py-3">{customer.consentStatus ?? 'UNVERIFIED'}</td>
                       <td className="px-3 py-3">{customer.dueDate ? new Date(customer.dueDate).toLocaleDateString() : '—'}</td>
-                      <td className="px-3 py-3"><button className="font-medium text-red-700 hover:underline" type="button" onClick={() => void archive(customer.id)}>Archive</button></td>
+                      <td className="px-3 py-3">
+                        <div className="flex items-center gap-3">
+                          <button className="font-medium text-brand-700 hover:underline" type="button" onClick={() => editCustomer(customer)}>Edit</button>
+                          <button className="font-medium text-red-700 hover:underline" type="button" onClick={() => void archive(customer.id)}>Archive</button>
+                        </div>
+                      </td>
                     </tr>
                   ))}
                 </tbody>

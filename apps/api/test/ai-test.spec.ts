@@ -57,6 +57,7 @@ describe('AiTestService', () => {
     delete process.env.SARVAM_API_KEY;
     delete process.env.SARVAM_TTS_MODEL;
     delete process.env.SARVAM_TTS_SPEAKER;
+    delete process.env.CALL_SILENCE_TIMEOUT_MS;
   });
 
   it('builds a system prompt with customer and knowledge-base context', () => {
@@ -334,6 +335,7 @@ describe('AiTestService', () => {
 
   it('starts a persisted test call with a campaign greeting', async () => {
     process.env.SARVAM_API_KEY = 'test-key';
+    process.env.CALL_SILENCE_TIMEOUT_MS = '2500';
     const prisma = {
       tenant: {
         findFirst: jest.fn().mockResolvedValue({
@@ -390,7 +392,7 @@ describe('AiTestService', () => {
         intent: 'GREETING',
         next_action: 'wait',
       }),
-      silenceTimeoutMs: 2500,
+      silenceTimeoutMs: 8000,
     });
 
     expect(prisma.call.create).toHaveBeenCalledWith({

@@ -1,6 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { IsEmail, IsIn, IsISO8601, IsNumber, IsOptional, IsString, MaxLength, Min } from 'class-validator';
-import { Type } from 'class-transformer';
+import { Transform } from 'class-transformer';
 
 export class CreateCustomerDto {
   @ApiProperty()
@@ -16,36 +16,36 @@ export class CreateCustomerDto {
   @ApiPropertyOptional()
   @IsOptional()
   @IsEmail()
-  email?: string;
+  email?: string | null;
 
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
-  preferredLanguage?: string;
+  preferredLanguage?: string | null;
 
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
-  contractNumber?: string;
+  contractNumber?: string | null;
 
   @ApiPropertyOptional()
   @IsOptional()
-  @Type(() => Number)
+  @Transform(({ value }) => (value === null || value === undefined ? value : Number(value)))
   @IsNumber()
   @Min(0)
-  contractAmount?: number;
+  contractAmount?: number | null;
 
   @ApiPropertyOptional()
   @IsOptional()
-  @Type(() => Number)
+  @Transform(({ value }) => (value === null || value === undefined ? value : Number(value)))
   @IsNumber()
   @Min(0)
-  pendingAmount?: number;
+  pendingAmount?: number | null;
 
   @ApiPropertyOptional()
   @IsOptional()
   @IsISO8601()
-  dueDate?: string;
+  dueDate?: string | null;
 
   @ApiPropertyOptional()
   @IsOptional()
@@ -55,16 +55,16 @@ export class CreateCustomerDto {
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
-  customerNotes?: string;
+  customerNotes?: string | null;
 
   @ApiPropertyOptional()
   @IsOptional()
   @IsIn(['UNVERIFIED', 'CONSENTED', 'OPTED_OUT'])
-  consentStatus?: string;
+  consentStatus?: string | null;
 
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
   @MaxLength(200)
-  consentSource?: string;
+  consentSource?: string | null;
 }

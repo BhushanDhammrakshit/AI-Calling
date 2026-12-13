@@ -73,6 +73,20 @@ function optOutFarewell(language: string): string {
   return messages[language] ?? messages.English;
 }
 
+function noResponseFarewell(language: string): string {
+  const messages: Record<string, string> = {
+    Hindi: 'मुझे आपकी आवाज़ सुनाई नहीं दी। हम आपसे बाद में संपर्क करेंगे। धन्यवाद, नमस्ते।',
+    Marathi: 'मला तुमचा आवाज ऐकू आला नाही. आम्ही पुन्हा संपर्क करू. धन्यवाद, नमस्कार.',
+    Gujarati: 'મને તમારો અવાજ સંભળાયો નહીં. અમે પછીથી તમારો સંપર્ક કરીશું. આભાર, આવજો.',
+    Tamil: 'உங்கள் குரல் கேட்கவில்லை. நாங்கள் பிறகு தொடர்புகொள்கிறோம். நன்றி, வணக்கம்.',
+    Telugu: 'మీ మాట వినిపించలేదు. మేము తర్వాత మిమ్మల్ని సంప్రదిస్తాము. ధన్యవాదాలు, నమస్కారం.',
+    Kannada: 'ನಿಮ್ಮ ಧ್ವನಿ ಕೇಳಿಸಲಿಲ್ಲ. ನಾವು ನಂತರ ಸಂಪರ್ಕಿಸುತ್ತೇವೆ. ಧನ್ಯವಾದಗಳು, ನಮಸ್ಕಾರ.',
+    Bengali: 'আপনার কথা শুনতে পাইনি। আমরা পরে যোগাযোগ করব। ধন্যবাদ, নমস্কার।',
+    English: "I couldn't hear you. We'll contact you later. Thank you, goodbye.",
+  };
+  return messages[language] ?? messages.English;
+}
+
 function getPcmFromWav(wav: Buffer): Buffer {
   if (wav.length < 12 || wav.toString('ascii', 0, 4) !== 'RIFF' || wav.toString('ascii', 8, 12) !== 'WAVE') {
     throw new Error('Sarvam TTS response is not a WAV file');
@@ -308,12 +322,15 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
       let paymentClaimedPaid = false;
       let endRequested = false;
       let silenceTimer: NodeJS.Timeout | undefined;
+      let silenceTimerGeneration = 0;
+      let speechActivityGeneration = 0;
       let lastProcessedTranscript = '';
       let lastProcessedTranscriptAt = 0;
-      const configuredSilenceTimeout = Number(process.env.CALL_SILENCE_TIMEOUT_MS ?? 2500);
-      const silenceTimeoutMs = Number.isFinite(configuredSilenceTimeout) && configuredSilenceTimeout >= 250
-        ? configuredSilenceTimeout
-        : 2500;
+      const defaultSilenceTimeoutMs = 8000;
+      const configuredSilenceTimeout = Number(process.env.CALL_SILENCE_TIMEOUT_MS ?? defaultSilenceTimeoutMs);
+      const silenceTimeoutMs = Number.isFinite(configuredSilenceTimeout) && configuredSilenceTimeout >= 5000
+        ? Math.min(configuredSilenceTimeout, 10_000)
+        : defaultSilenceTimeoutMs;
       const configuredExtensionLimit = Number(process.env.PAYMENT_EXTENSION_LIMIT_DAYS ?? 30);
       const extensionLimit = Number.isFinite(configuredExtensionLimit) && configuredExtensionLimit >= 0
         ? configuredExtensionLimit
@@ -354,8 +371,8 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         });
       };
 
-      const reply = (response: StructuredAiResponse, closeAfter = false) => {
-        replyQueue = replyQueue.then(async () => {
+      const reply = (response: StructuredAiResponse, closeAfter = false): Promise<void> => {
+        const queuedReply = replyQueue.then(async () => {
           conversationMessages.push({ role: 'assistant', content: response.speech_text });
           await sendSpeech(response.speech_text, context, plivo, streamSid, generation, () => generation);
           if (closeAfter && !endRequested && plivo.readyState === WebSocket.OPEN) {
@@ -363,16 +380,19 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
             plivo.close(1000, 'Conversation completed');
           }
         });
-        void replyQueue.catch((error: unknown) => {
+        replyQueue = queuedReply;
+        void queuedReply.catch((error: unknown) => {
           console.error(JSON.stringify({ event: 'voice_reply_failed', callId, message: error instanceof Error ? error.message : 'unknown error' }));
           plivo.close(1011, 'Voice response failed');
         });
+        return queuedReply;
       };
 
       const requestReply = async (
         customerText: string,
         intentHint?: StructuredAiResponse['intent'],
       ) => {
+        const activityGeneration = speechActivityGeneration;
         const history = conversationMessages.slice(-12);
         const prompt = buildSystemPrompt({
           businessName: context.businessName,
@@ -411,15 +431,32 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         followUpReason = result.followUpReason;
         paymentClaimedPaid = result.paymentClaimedPaid;
         await persistWorkflow(currentStage, result.response, result.completed);
-        reply(result.response, result.completed);
+        const timerGeneration = ++silenceTimerGeneration;
+        clearSilenceTimer();
+        const replyPromise = reply(result.response, result.completed);
         if (!result.completed && result.response.next_action === 'wait') {
-          clearSilenceTimer();
-          silenceTimer = setTimeout(() => {
-            if (currentStage === 'WAITING_FOR_CUSTOMER') {
-              void requestReply('No customer response was captured.', 'NO_RESPONSE');
-            } else {
+          void replyPromise.then(() => {
+            if (
+              timerGeneration !== silenceTimerGeneration ||
+              activityGeneration !== speechActivityGeneration ||
+              currentStage !== result.stage ||
+              endRequested
+            ) {
+              return;
+            }
+            silenceTimer = setTimeout(() => {
+              silenceTimer = undefined;
+              if (
+                timerGeneration !== silenceTimerGeneration ||
+                activityGeneration !== speechActivityGeneration ||
+                currentStage !== result.stage ||
+                endRequested
+              ) {
+                return;
+              }
+
               const response: StructuredAiResponse = {
-                speech_text: 'ठीक आहे, मी तुम्हाला पुन्हा संपर्क करेन. धन्यवाद.',
+                speech_text: noResponseFarewell(context.language),
                 intent: 'NO_RESPONSE',
                 payment_date: null,
                 payment_reason: paymentReason,
@@ -430,22 +467,35 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
               currentStage = 'COMPLETED';
               requiresFollowup = true;
               followUpReason = 'Customer did not respond.';
-              void persistWorkflow(currentStage, response, true, CallOutcome.NO_RESPONSE).then(() => reply(response, true));
-            }
-          }, silenceTimeoutMs);
+              silenceTimerGeneration += 1;
+              void persistWorkflow(currentStage, response, true, CallOutcome.NO_RESPONSE)
+                .then(() => reply(response, true))
+                .catch((error: unknown) => {
+                  console.error(JSON.stringify({
+                    event: 'no_response_persistence_failed',
+                    callId,
+                    message: error instanceof Error ? error.message : 'unknown error',
+                  }));
+                  plivo.close(1011, 'Call outcome could not be saved');
+                });
+            }, silenceTimeoutMs);
+          }).catch(() => undefined);
         }
       };
 
       const handleTranscript = (text: string) => {
-        clearSilenceTimer();
         const normalizedText = text.trim().replace(/\s+/g, ' ').toLowerCase();
         const now = Date.now();
         if (
           endRequested ||
+          currentStage === 'COMPLETED' ||
           (normalizedText === lastProcessedTranscript && now - lastProcessedTranscriptAt < 1500)
         ) {
           return;
         }
+        speechActivityGeneration += 1;
+        silenceTimerGeneration += 1;
+        clearSilenceTimer();
         lastProcessedTranscript = normalizedText;
         lastProcessedTranscriptAt = now;
         if (isOptOut(text)) {
@@ -549,7 +599,9 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           plivo.close(1011, 'Invalid speech provider response');
           return;
         }
-        if (event.event === 'transcript.partial' && streamSid && plivo.readyState === WebSocket.OPEN) {
+        if (event.event === 'transcript.partial' && currentStage !== 'COMPLETED' && streamSid && plivo.readyState === WebSocket.OPEN) {
+          speechActivityGeneration += 1;
+          silenceTimerGeneration += 1;
           clearSilenceTimer();
           generation += 1;
           plivo.send(JSON.stringify({ event: 'clearAudio', streamId: streamSid }));

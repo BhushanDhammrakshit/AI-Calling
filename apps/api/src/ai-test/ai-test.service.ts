@@ -277,19 +277,6 @@ function clarifyPrompt(language: string): string {
   });
 }
 
-function noResponseFarewell(language: string): string {
-  return pick(language, {
-    Hindi: 'ठीक है, मैं आपसे दोबारा संपर्क करूंगा। धन्यवाद।',
-    Marathi: 'ठीक आहे, मी तुम्हाला पुन्हा संपर्क करेन. धन्यवाद.',
-    English: 'Understood, I will reach out to you again. Thank you.',
-    Gujarati: 'બરાબર, હું તમારો ફરીથી સંપર્ક કરીશ. આભાર.',
-    Tamil: 'சரி, நான் உங்களை மீண்டும் தொடர்பு கொள்கிறேன். நன்றி.',
-    Telugu: 'సరే, నేను మిమ్మల్ని మళ్లీ సంప్రదిస్తాను. ధన్యవాదాలు.',
-    Kannada: 'ಸರಿ, ನಾನು ನಿಮ್ಮನ್ನು ಮತ್ತೆ ಸಂಪರ್ಕಿಸುತ್ತೇನೆ. ಧನ್ಯವಾದಗಳು.',
-    Bengali: 'ঠিক আছে, আমি আপনার সাথে আবার যোগাযোগ করব। ধন্যবাদ।',
-  });
-}
-
 function optOutFarewell(language: string): string {
   return pick(language, {
     Hindi: 'ठीक है। मैं दर्ज करूंगा कि आप आगे कॉल नहीं चाहते। धन्यवाद।',
@@ -300,6 +287,19 @@ function optOutFarewell(language: string): string {
     Kannada: 'ಸರಿ. ಇನ್ನು ಕರೆ ಬೇಡವೆಂದು ದಾಖಲಿಸುತ್ತೇನೆ. ಧನ್ಯವಾದಗಳು.',
     Bengali: 'ঠিক আছে। আর কল চান না বলে নথিভুক্ত করছি। ধন্যবাদ।',
     English: 'I understand. I will note that you do not want further calls. Goodbye.',
+  });
+}
+
+function noResponseFarewell(language: string): string {
+  return pick(language, {
+    Hindi: 'मुझे आपकी आवाज़ सुनाई नहीं दी। हम आपसे बाद में संपर्क करेंगे। धन्यवाद, नमस्ते।',
+    Marathi: 'मला तुमचा आवाज ऐकू आला नाही. आम्ही पुन्हा संपर्क करू. धन्यवाद, नमस्कार.',
+    Gujarati: 'મને તમારો અવાજ સંભળાયો નહીં. અમે પછીથી તમારો સંપર્ક કરીશું. આભાર, આવજો.',
+    Tamil: 'உங்கள் குரல் கேட்கவில்லை. நாங்கள் பிறகு தொடர்புகொள்கிறோம். நன்றி, வணக்கம்.',
+    Telugu: 'మీ మాట వినిపించలేదు. మేము తర్వాత మిమ్మల్ని సంప్రదిస్తాము. ధన్యవాదాలు, నమస్కారం.',
+    Kannada: 'ನಿಮ್ಮ ಧ್ವನಿ ಕೇಳಿಸಲಿಲ್ಲ. ನಾವು ನಂತರ ಸಂಪರ್ಕಿಸುತ್ತೇವೆ. ಧನ್ಯವಾದಗಳು, ನಮಸ್ಕಾರ.',
+    Bengali: 'আপনার কথা শুনতে পাইনি। আমরা পরে যোগাযোগ করব। ধন্যবাদ, নমস্কার।',
+    English: "I couldn't hear you. We'll contact you later. Thank you, goodbye.",
   });
 }
 
@@ -796,7 +796,7 @@ export class AiTestService {
       script,
       stage: workflow.stage,
       structured: { ...workflow.response, next_stage: workflow.stage },
-      silenceTimeoutMs: getConfiguredNumber('CALL_SILENCE_TIMEOUT_MS', 2500, 250),
+      silenceTimeoutMs: getConfiguredNumber('CALL_SILENCE_TIMEOUT_MS', 8000, 5000, 10_000),
     };
   }
 
@@ -871,74 +871,86 @@ export class AiTestService {
       };
     }
 
+    if (dto.silence) {
+      const endedAt = new Date();
+      const farewell = noResponseFarewell(language);
+      if (call) {
+        await this.prisma.call.updateMany({
+          where: { id: call.id, tenantId },
+          data: {
+            status: 'COMPLETED',
+            conversationStage: 'COMPLETED',
+            endedAt,
+            outcome: 'no response',
+            outcomeType: CallOutcome.NO_RESPONSE,
+            outcomeAt: endedAt,
+            requiresFollowup: true,
+            followUpReason: 'Customer did not respond.',
+          },
+        });
+      }
+      return {
+        reply: farewell,
+        stage: 'COMPLETED',
+        structured: {
+          speech_text: farewell,
+          intent: 'NO_RESPONSE',
+          payment_date: null,
+          payment_reason: null,
+          call_status: CallOutcome.NO_RESPONSE,
+          next_action: 'end_call',
+          requires_followup: true,
+        },
+      };
+    }
+
     const script = call?.campaign?.script ?? 'Ask for the customer’s expected payment date.';
     const stage = call?.conversationStage ?? 'GREETING';
     const extensionLimitDays = getConfiguredNumber('PAYMENT_EXTENSION_LIMIT_DAYS', 30, 0);
     const timeZone = process.env.BUSINESS_TIME_ZONE ?? 'Asia/Kolkata';
     const pendingAmount = customer.pendingAmount?.toString() ?? null;
 
-    let model: ModelTurnResponse;
+    // Send the full conversation as real chat turns, not folded into the
+    // system prompt as text — this is what lets the model actually track
+    // what the customer just said instead of losing context.
+    const messages: ChatMessage[] = [
+      {
+        role: 'system',
+        content: buildSystemPrompt({
+          businessName: tenant.name,
+          customer,
+          knowledgeBase: dto.knowledgeBase?.trim() ?? '',
+          language,
+          script,
+          stage,
+          extensionLimitDays,
+          timeZone,
+        }),
+      },
+      ...conversationHistory,
+      latestMessage,
+    ];
 
-    if (dto.silence) {
-      // A silence timeout never calls the model — it's handled deterministically.
-      if (stage === 'WAITING_FOR_CUSTOMER') {
-        model = {
-          speech_text: paymentReminder(language, pendingAmount),
-          intent: 'ACKNOWLEDGEMENT',
-          payment_date: null,
-          payment_reason: null,
-        };
-      } else {
-        model = {
-          speech_text: '',
-          intent: 'NO_RESPONSE',
-          payment_date: null,
-          payment_reason: null,
-        };
-      }
-    } else {
-      // Send the full conversation as real chat turns, not folded into the
-      // system prompt as text — this is what lets the model actually track
-      // what the customer just said instead of losing context.
-      const messages: ChatMessage[] = [
-        {
-          role: 'system',
-          content: buildSystemPrompt({
-            businessName: tenant.name,
-            customer,
-            knowledgeBase: dto.knowledgeBase?.trim() ?? '',
-            language,
-            script,
-            stage,
-            extensionLimitDays,
-            timeZone,
-          }),
-        },
-        ...conversationHistory,
-        latestMessage,
-      ];
-
-      let generated: ModelTurnResponse | null;
-      try {
-        generated = await this.generateReply(messages);
-      } catch {
-        generated = null;
-      }
-
-      // Stage-appropriate fallback, instead of always re-asking the same
-      // generic reminder regardless of where the conversation actually is.
-      model =
-        generated ?? {
-          speech_text: stage === 'WAITING_FOR_CUSTOMER' ? paymentReminder(language, pendingAmount) : clarifyPrompt(language),
-          intent: stage === 'WAITING_FOR_CUSTOMER' ? 'ACKNOWLEDGEMENT' : 'UNCLEAR_RESPONSE',
-          payment_date: null,
-          payment_reason: null,
-        };
+    let generated: ModelTurnResponse | null;
+    try {
+      generated = await this.generateReply(messages);
+    } catch {
+      generated = null;
     }
+
+    // Stage-appropriate fallback, instead of always re-asking the same
+    // generic reminder regardless of where the conversation actually is.
+    const model =
+      generated ?? {
+        speech_text: stage === 'WAITING_FOR_CUSTOMER' ? paymentReminder(language, pendingAmount) : clarifyPrompt(language),
+        intent: stage === 'WAITING_FOR_CUSTOMER' ? 'ACKNOWLEDGEMENT' : 'UNCLEAR_RESPONSE',
+        payment_date: null,
+        payment_reason: null,
+      };
 
     const workflow = applyConversationTurn({
       stage,
-      customerText: dto.silence ? '' : latestMessage.content,
+      customerText: latestMessage.content,
       model,
       now: new Date(),
       language,
@@ -1261,9 +1273,14 @@ function isOptOut(text: string): boolean {
   return /\b(stop|don't call|do not call|remove me|opt[ -]?out|unsubscribe)\b|कॉल मत|फोन मत|बंद करो|फिर मत|फोन करू नका|कॉल करू नका|કૉલ ન કરો|કોલ ન કરો|அழைக்காதீர்கள்|மீண்டும் அழைக்காதீர்கள்|కాల్ చేయకండి|మళ్లీ కాల్ చేయకండి|ಕರೆ ಮಾಡಬೇಡಿ|ಮತ್ತೆ ಕರೆ ಮಾಡಬೇಡಿ|ফোন করবেন না|কল করবেন না/i.test(text);
 }
 
-function getConfiguredNumber(name: string, fallback: number, minimum: number): number {
+function getConfiguredNumber(
+  name: string,
+  fallback: number,
+  minimum: number,
+  maximum = Number.POSITIVE_INFINITY,
+): number {
   const value = Number(process.env[name] ?? fallback);
-  return Number.isFinite(value) && value >= minimum ? value : fallback;
+  return Number.isFinite(value) && value >= minimum ? Math.min(value, maximum) : fallback;
 }
 
 function parsePositiveNumber(value: unknown): number | undefined {

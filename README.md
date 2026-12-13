@@ -27,6 +27,7 @@ The API container applies pending migrations and seeds the built-in roles at sta
 1. Copy `.env.example` to `.env` and replace the JWT secrets.
 2. Install dependencies: `npm install`
 3. Start infrastructure: `docker compose up postgres redis`
+   PostgreSQL is available to host-run services on port `5434`; Compose services use the internal port `5432`.
 4. Generate the Prisma client: `npm run prisma:generate`
 5. Apply migrations: `npm run prisma:migrate`
 6. Seed roles and permissions: `npm run prisma:seed -w @ai-calling/api`
@@ -72,6 +73,7 @@ Campaigns can only be started manually on weekdays from 9:00 AM to 6:00 PM India
 | `PLIVO_CALLBACK_SECRET` | Random secret used to sign Plivo callback URLs |
 | `AGENTSTREAM_PUBLIC_URL`, `AGENTSTREAM_SECRET` | Public AgentStream WSS endpoint and signing secret |
 | `SARVAM_API_KEY` | Sarvam subscription key for live speech and chat |
+| `CALL_SILENCE_TIMEOUT_MS` | Customer silence timeout in milliseconds (bounded to 5–10 seconds; defaults to 8 seconds) |
 
 Never commit `.env` or real credentials. Production deployments should use Azure Key Vault.
 
