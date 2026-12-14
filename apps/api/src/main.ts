@@ -1,10 +1,7 @@
-import { ValidationPipe } from '@nestjs/common';
-import { NestFactory } from '@nestjs/core';
-import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { config } from 'dotenv';
 import { existsSync } from 'fs';
 import { resolve } from 'path';
-import { AppModule } from './app.module';
+import { createApp } from './create-app';
 
 const envPath = [
   resolve(process.cwd(), '.env'),
@@ -16,29 +13,7 @@ if (envPath) {
 }
 
 async function bootstrap(): Promise<void> {
-  const app = await NestFactory.create(AppModule);
-  app.setGlobalPrefix('api');
-  app.enableCors({
-    origin: process.env.CORS_ORIGIN?.split(',') ?? ['http://localhost:5173'],
-    credentials: true,
-  });
-  app.useGlobalPipes(
-    new ValidationPipe({
-      whitelist: true,
-      forbidNonWhitelisted: true,
-      transform: true,
-      transformOptions: { enableImplicitConversion: true },
-    }),
-  );
-
-  const config = new DocumentBuilder()
-    .setTitle('PromiseLine API')
-    .setDescription('Multi-tenant AI voice calling platform')
-    .setVersion('1.0')
-    .addBearerAuth()
-    .build();
-  SwaggerModule.setup('docs', app, SwaggerModule.createDocument(app, config));
-
+  const app = await createApp();
   await app.listen(Number(process.env.PORT ?? 3001));
 }
 
