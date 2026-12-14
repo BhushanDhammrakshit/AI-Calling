@@ -33,18 +33,6 @@ const providerStatuses: Record<string, CallStatus> = {
   cancelled: CallStatus.CANCELLED,
 };
 
-function isWithinCallingWindow(): boolean {
-  const parts = new Intl.DateTimeFormat('en-IN', {
-    timeZone: 'Asia/Kolkata',
-    hour: '2-digit',
-    hourCycle: 'h23',
-    weekday: 'short',
-  }).formatToParts(new Date());
-  const hour = Number(parts.find((part) => part.type === 'hour')?.value);
-  const weekday = parts.find((part) => part.type === 'weekday')?.value;
-  return weekday !== 'Sun' && weekday !== 'Sat' && hour >= 9 && hour < 18;
-}
-
 function requiredEnv(name: string): string {
   const value = process.env[name];
   if (!value) throw new Error(`${name} is not configured`);
@@ -113,7 +101,6 @@ async function placeCall(job: Job<CallJobData>, prisma: PrismaClient, redis: IOR
   if (call.status !== CallStatus.QUEUED) return;
 
   if (
-    !isWithinCallingWindow() ||
     call.customer.consentStatus !== 'CONSENTED' ||
     !call.customer.consentRecordedAt ||
     call.customer.optedOutAt ||
@@ -123,7 +110,7 @@ async function placeCall(job: Job<CallJobData>, prisma: PrismaClient, redis: IOR
   ) {
     await prisma.call.update({
       where: { id: call.id },
-      data: { status: CallStatus.CANCELLED, endedAt: new Date(), outcome: 'Recipient or calling-window eligibility changed' },
+      data: { status: CallStatus.CANCELLED, endedAt: new Date(), outcome: 'Recipient eligibility changed' },
     });
     await completeCampaignIfFinished(prisma, call.campaignId, data.tenantId);
     return;

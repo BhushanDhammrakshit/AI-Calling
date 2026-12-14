@@ -94,7 +94,6 @@ export class CampaignsService implements OnModuleDestroy {
   }
 
   async start(tenantId: string, campaignId: string) {
-    this.assertCallingWindow();
     this.assertProviderConfiguration();
 
     const campaign = await this.prisma.campaign.findFirst({
@@ -152,20 +151,6 @@ export class CampaignsService implements OnModuleDestroy {
     }
 
     return { id: campaign.id, status: CampaignStatus.RUNNING, queuedCalls: campaign.calls.length };
-  }
-
-  private assertCallingWindow() {
-    const parts = new Intl.DateTimeFormat('en-IN', {
-      timeZone: 'Asia/Kolkata',
-      hour: '2-digit',
-      hourCycle: 'h23',
-      weekday: 'short',
-    }).formatToParts(new Date());
-    const hour = Number(parts.find((part) => part.type === 'hour')?.value);
-    const weekday = parts.find((part) => part.type === 'weekday')?.value;
-    if (weekday === 'Sun' || weekday === 'Sat' || hour < 9 || hour >= 18) {
-      throw new BadRequestException('Campaign calls are only allowed Monday to Friday, 9:00 AM–6:00 PM India time');
-    }
   }
 
   private assertProviderConfiguration() {

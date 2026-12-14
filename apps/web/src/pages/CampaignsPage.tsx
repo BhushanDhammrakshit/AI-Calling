@@ -145,7 +145,7 @@ export default function CampaignsPage() {
               ))}
             </div>
           </div>
-          <p className="mt-4 text-xs text-slate-500">Calls are manually started, limited to weekdays 9 AM–6 PM India time, and are not recorded by default. Verify consent and applicable calling rules before sending.</p>
+          <p className="mt-4 text-xs text-slate-500">Calls are manually started, available 24 hours, and are not recorded by default. Verify consent and applicable calling rules before sending.</p>
           <button className="internal-primary-button mt-4 disabled:opacity-60" type="submit" disabled={createCampaign.isPending || selectedIds.length === 0}>
             {createCampaign.isPending ? 'Saving...' : `Save draft (${selectedIds.length} selected)`}
           </button>

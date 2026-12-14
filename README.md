@@ -51,7 +51,7 @@ Real calling is disabled until the Plivo and Sarvam values in `.env.example` are
 
 Plivo must be able to reach both public endpoints: `AGENTSTREAM_PUBLIC_URL` must be a public `wss://` URL forwarding to worker port `3002`, and `API_PUBLIC_URL` must be a public `https://` URL forwarding to API port `3001`. A local Docker port is not public; use a trusted TLS tunnel or deployment proxy for provider testing. Set `WEB_PUBLIC_URL` to the address where invitees can reach the frontend.
 
-Campaigns can only be started manually on weekdays from 9:00 AM to 6:00 PM India time. Call recording is disabled; audio is streamed for live conversation and the conversation transcript and AI summary are persisted. The app enforces its own recorded-consent and opt-out flags, but does not check telecom DND registries or verify provider/regulatory registrations. Confirm the applicable consent, DND, telecom, and privacy requirements before making real calls.
+Campaigns can be started manually 24 hours a day. Call recording is disabled; audio is streamed for live conversation and the conversation transcript and AI summary are persisted. The app enforces its own recorded-consent and opt-out flags, but does not check telecom DND registries or verify provider/regulatory registrations. Confirm the applicable consent, DND, telecom, and privacy requirements before making real calls.
 
 ## Environment variables
 
