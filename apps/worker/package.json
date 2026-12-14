@@ -12,6 +12,7 @@
     "@prisma/client": "^6.16.2",
     "bullmq": "^5.58.7",
     "ioredis": "^5.7.0",
+    "sarvamai": "^1.1.23",
     "ws": "^8.18.3"
   },
   "devDependencies": {

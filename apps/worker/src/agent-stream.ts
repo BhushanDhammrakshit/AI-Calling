@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from 'crypto';
 import { CallOutcome, CallStatus, PrismaClient } from '@prisma/client';
 import IORedis from 'ioredis';
+import { SarvamAIClient } from 'sarvamai';
 import WebSocket, { RawData, WebSocketServer } from 'ws';
 import {
   applyConversationTurn,
@@ -19,12 +20,13 @@ interface PlivoEvent {
   media?: { payload?: string };
 }
 
-interface SarvamEvent {
-  event?: string;
-  text?: string;
-  message?: string;
-  code?: string;
-  is_fatal?: boolean;
+interface SarvamTtsEvent {
+  type?: string;
+  data?: {
+    audio?: string;
+    event_type?: string;
+    message?: string;
+  };
 }
 
 interface ChatMessage {
@@ -32,7 +34,7 @@ interface ChatMessage {
   content: string;
 }
 
-const languageCodes: Record<string, string> = {
+const languageCodes: Record<string, 'hi-IN' | 'mr-IN' | 'en-IN' | 'gu-IN' | 'ta-IN' | 'te-IN' | 'kn-IN' | 'bn-IN'> = {
   Hindi: 'hi-IN',
   Marathi: 'mr-IN',
   English: 'en-IN',
@@ -87,37 +89,6 @@ function noResponseFarewell(language: string): string {
   return messages[language] ?? messages.English;
 }
 
-function getPcmFromWav(wav: Buffer): Buffer {
-  if (wav.length < 12 || wav.toString('ascii', 0, 4) !== 'RIFF' || wav.toString('ascii', 8, 12) !== 'WAVE') {
-    throw new Error('Sarvam TTS response is not a WAV file');
-  }
-  let offset = 12;
-  let audioFormat: number | undefined;
-  let channels: number | undefined;
-  let sampleRate: number | undefined;
-  let bitDepth: number | undefined;
-  while (offset + 8 <= wav.length) {
-    const chunkName = wav.toString('ascii', offset, offset + 4);
-    const chunkSize = wav.readUInt32LE(offset + 4);
-    const chunkStart = offset + 8;
-    if (chunkStart + chunkSize > wav.length) throw new Error('Sarvam TTS returned a truncated WAV file');
-    if (chunkName === 'fmt ' && chunkSize >= 16) {
-      audioFormat = wav.readUInt16LE(chunkStart);
-      channels = wav.readUInt16LE(chunkStart + 2);
-      sampleRate = wav.readUInt32LE(chunkStart + 4);
-      bitDepth = wav.readUInt16LE(chunkStart + 14);
-    }
-    if (chunkName === 'data') {
-      if (audioFormat !== 1 || channels !== 1 || sampleRate !== 8000 || bitDepth !== 16) {
-        throw new Error('Sarvam TTS audio must be mono 16-bit PCM at 8 kHz');
-      }
-      return wav.subarray(chunkStart, chunkStart + chunkSize);
-    }
-    offset = chunkStart + chunkSize + (chunkSize % 2);
-  }
-  throw new Error('Sarvam TTS WAV response has no audio data');
-}
-
 function pcmToMulaw(pcm: Buffer): Buffer {
   const mulaw = Buffer.allocUnsafe(Math.floor(pcm.length / 2));
   for (let index = 0; index + 1 < pcm.length; index += 2) {
@@ -154,27 +125,97 @@ function mulawToPcm(mulaw: Buffer): Buffer {
 async function createSpeech(text: string, language: string): Promise<Buffer> {
   const apiKey = process.env.SARVAM_API_KEY;
   if (!apiKey) throw new Error('SARVAM_API_KEY is not configured');
-  const response = await fetch('https://api.sarvam.ai/text-to-speech', {
-    method: 'POST',
-    headers: {
-      'api-subscription-key': apiKey,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      model: process.env.SARVAM_TTS_MODEL ?? 'bulbul:v3',
-      text: text.slice(0, 2500),
-      language_code: languageCodes[language] ?? 'hi-IN',
-      speaker: process.env.SARVAM_TTS_SPEAKER ?? 'shubh',
-      speech_sample_rate: 8000,
-      output_audio_codec: 'wav',
-    }),
-    signal: AbortSignal.timeout(20_000),
+  const url = new URL('wss://api.sarvam.ai/text-to-speech/ws');
+  url.searchParams.set('model', process.env.SARVAM_TTS_MODEL ?? 'bulbul:v4-flash');
+  url.searchParams.set('send_completion_event', 'true');
+
+  return new Promise<Buffer>((resolve, reject) => {
+    const socket = new WebSocket(url, {
+      headers: { 'Api-Subscription-Key': apiKey },
+    });
+    const chunks: Buffer[] = [];
+    let settled = false;
+    const timeout = setTimeout(() => {
+      fail(new Error('Sarvam TTS WebSocket timed out'));
+    }, 20_000);
+
+    const cleanup = () => {
+      clearTimeout(timeout);
+    };
+    const closeSocket = () => {
+      if (socket.readyState === WebSocket.OPEN) socket.close();
+      else socket.terminate();
+    };
+    const finish = (error?: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      closeSocket();
+      if (error) {
+        reject(error);
+        return;
+      }
+      if (!chunks.length) {
+        reject(new Error('Sarvam TTS WebSocket response did not include audio'));
+        return;
+      }
+      resolve(pcmToMulaw(Buffer.concat(chunks)));
+    };
+    const fail = (error: Error) => finish(error);
+
+    socket.on('open', () => {
+      try {
+        socket.send(JSON.stringify({
+          type: 'config',
+          data: {
+            language_code: languageCodes[language] ?? 'hi-IN',
+            speaker: process.env.SARVAM_TTS_SPEAKER ?? 'shubh',
+            pace: 1,
+            speech_sample_rate: 8000,
+            output_audio_codec: 'linear16',
+          },
+        }));
+        socket.send(JSON.stringify({
+          type: 'text',
+          data: { text: text.slice(0, 2500) },
+        }));
+        socket.send(JSON.stringify({ type: 'flush' }));
+      } catch (error) {
+        fail(error instanceof Error ? error : new Error('Sarvam TTS WebSocket request failed'));
+      }
+    });
+
+    socket.on('message', (raw) => {
+      let event: SarvamTtsEvent;
+      try {
+        event = parseJson<SarvamTtsEvent>(raw);
+      } catch {
+        fail(new Error('Sarvam TTS WebSocket returned invalid JSON'));
+        return;
+      }
+
+      if (event.type === 'audio' && event.data?.audio) {
+        chunks.push(Buffer.from(event.data.audio, 'base64'));
+      } else if (event.type === 'event' && event.data?.event_type === 'final') {
+        finish();
+      } else if (event.type === 'error') {
+        fail(new Error(event.data?.message ?? 'Sarvam TTS WebSocket returned an error'));
+      }
+    });
+
+    socket.on('error', (error) => {
+      fail(error instanceof Error ? error : new Error('Sarvam TTS WebSocket connection failed'));
+    });
+    socket.on('unexpected-response', (_request, response) => {
+      response.destroy();
+      fail(new Error(`Sarvam TTS WebSocket returned HTTP ${response.statusCode ?? 'unknown'}`));
+    });
+    socket.on('close', (code, reason) => {
+      if (!settled) {
+        fail(new Error(`Sarvam TTS WebSocket closed before completion (${code}: ${reason.toString()})`));
+      }
+    });
   });
-  if (!response.ok) throw new Error(`Sarvam TTS returned HTTP ${response.status}`);
-  const result = await response.json() as { audios?: string[] };
-  const audio = result.audios?.[0];
-  if (!audio) throw new Error('Sarvam TTS response did not include audio');
-  return pcmToMulaw(getPcmFromWav(Buffer.from(audio, 'base64')));
 }
 
 async function generateReply(messages: ChatMessage[]): Promise<StructuredAiResponse | null> {
@@ -273,16 +314,23 @@ function fallbackStructuredResponse(
   };
 }
 
-function startSarvamSocket(context: AgentCallContext): WebSocket {
+async function startSarvamSocket(context: AgentCallContext) {
   const apiKey = process.env.SARVAM_API_KEY;
   if (!apiKey) throw new Error('SARVAM_API_KEY is not configured');
-  const url = new URL('wss://api.sarvam.ai/speech-to-text-realtime/ws');
-  url.searchParams.set('language_code', languageCodes[context.language] ?? 'hi-IN');
-  url.searchParams.set('model', 'saaras:v4');
-  url.searchParams.set('stream_type', 'fast');
-  url.searchParams.set('encoding', 'linear16');
-  url.searchParams.set('sample_rate', '8000');
-  return new WebSocket(url, { headers: { 'api-subscription-key': apiKey } });
+  const model = process.env.SARVAM_STT_MODEL ?? 'saaras:v4';
+  if (model !== 'saaras:v4' && model !== 'saaras:v3-realtime') {
+    throw new Error('SARVAM_STT_MODEL must be saaras:v4 or saaras:v3-realtime');
+  }
+  const client = new SarvamAIClient({ apiSubscriptionKey: apiKey });
+  return client.speechToTextRealtimeStreaming.connect({
+    language_code: languageCodes[context.language] ?? 'hi-IN',
+    model,
+    stream_type: 'fast',
+    encoding: 'linear16',
+    sample_rate: '8000',
+    mode: 'transcribe',
+    'Api-Subscription-Key': apiKey,
+  });
 }
 
 export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): WebSocketServer {
@@ -298,14 +346,14 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
       return;
     }
 
-    void redis.get(`agent-call:${callId}`).then((serializedContext) => {
+    void redis.get(`agent-call:${callId}`).then(async (serializedContext) => {
       if (!serializedContext) {
         plivo.close(1008, 'Call context expired');
         return;
       }
 
       const context = JSON.parse(serializedContext) as AgentCallContext;
-      const sarvam = startSarvamSocket(context);
+      const sarvam = await startSarvamSocket(context);
       let streamSid = '';
       let generation = 0;
       let hasStarted = false;
@@ -585,20 +633,12 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
 
       sarvam.on('open', () => {
         for (const payload of audioQueue.splice(0)) {
-          sarvam.send(JSON.stringify({ event: 'audio_input', audio: payload }));
+          sarvam.sendRealtimeAudioInput({ event: 'audio_input', audio: payload });
         }
         greetWhenReady();
       });
 
-      sarvam.on('message', (raw) => {
-        let event: SarvamEvent;
-        try {
-          event = parseJson<SarvamEvent>(raw);
-        } catch {
-          console.error(JSON.stringify({ event: 'sarvam_message_invalid', callId }));
-          plivo.close(1011, 'Invalid speech provider response');
-          return;
-        }
+      sarvam.on('message', (event) => {
         if (event.event === 'transcript.partial' && currentStage !== 'COMPLETED' && streamSid && plivo.readyState === WebSocket.OPEN) {
           speechActivityGeneration += 1;
           silenceTimerGeneration += 1;
@@ -643,7 +683,10 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         } else if (event.event === 'media' && event.media?.payload) {
           if (sarvam.readyState === WebSocket.OPEN) {
             const mulaw = Buffer.from(event.media.payload, 'base64');
-            sarvam.send(JSON.stringify({ event: 'audio_input', audio: mulawToPcm(mulaw).toString('base64') }));
+            sarvam.sendRealtimeAudioInput({
+              event: 'audio_input',
+              audio: mulawToPcm(mulaw).toString('base64'),
+            });
           } else if (audioQueue.length < 20) {
             audioQueue.push(mulawToPcm(Buffer.from(event.media.payload, 'base64')).toString('base64'));
           } else {
@@ -651,6 +694,9 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
             plivo.close(1013, 'Speech recognition is overloaded');
           }
         } else if (event.event === 'stop') {
+          if (sarvam.readyState === WebSocket.OPEN) {
+            sarvam.sendRealtimeEnd({ event: 'end' });
+          }
           void finalizeCall(currentStage === 'COMPLETED' ? undefined : CallOutcome.CALL_DISCONNECTED);
           plivo.close(1000, 'Call ended');
         }
