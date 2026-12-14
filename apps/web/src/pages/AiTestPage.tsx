@@ -46,6 +46,8 @@ interface ConversationMessage {
   content: string;
 }
 
+type CallState = 'idle' | 'connecting' | 'ai_speaking' | 'listening' | 'processing' | 'ended';
+
 interface StartResult {
   callId: string;
   greeting: string;
@@ -119,6 +121,15 @@ const speechLanguages: Record<string, string> = {
   Bengali: 'bn-IN',
 };
 
+const callStateLabels: Record<CallState, string> = {
+  idle: 'Ready',
+  connecting: 'Connecting…',
+  ai_speaking: 'AI speaking',
+  listening: 'Listening…',
+  processing: 'Processing…',
+  ended: 'Call ended',
+};
+
 async function loadCustomers(): Promise<Customer[]> {
   const firstPage = await apiRequest<CustomerList>('/customers?page=1&pageSize=100');
   const pageCount = Math.min(Math.ceil(firstPage.total / 100), 5);
@@ -145,6 +156,8 @@ export default function AiTestPage() {
   const [isListening, setIsListening] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [isThinking, setIsThinking] = useState(false);
+  const [callState, setCallState] = useState<CallState>('idle');
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [status, setStatus] = useState('Ready to start');
   const [partialTranscript, setPartialTranscript] = useState('');
   const [messages, setMessages] = useState<ConversationMessage[]>([]);
@@ -166,6 +179,8 @@ export default function AiTestPage() {
   const messagesRef = useRef<ConversationMessage[]>([]);
   const silenceTimerRef = useRef<number | undefined>(undefined);
   const silenceTimeoutMsRef = useRef(8000);
+  const callStartedAtRef = useRef(0);
+  const transcriptRef = useRef<HTMLDivElement | null>(null);
 
   const customersQuery = useQuery({
     queryKey: ['ai-test-customers'],
@@ -202,6 +217,7 @@ export default function AiTestPage() {
     ) {
       setStatus('Listening...');
       setIsListening(true);
+      setCallState('listening');
       try {
         recognitionRef.current?.start();
       } catch {
@@ -274,6 +290,7 @@ export default function AiTestPage() {
     activeAudioSourceRef.current = null;
     setStatus('AI is speaking');
     setIsSpeaking(true);
+    setCallState('ai_speaking');
 
     try {
       const result = await apiRequest<{ audioBase64: string; contentType: string }>('/ai-test/speech', {
@@ -351,6 +368,7 @@ export default function AiTestPage() {
     requestControllerRef.current = controller;
     requestInFlightRef.current = true;
     setIsThinking(true);
+    setCallState('processing');
     setStatus('AI is thinking...');
     setError('');
 
@@ -377,6 +395,7 @@ export default function AiTestPage() {
       if (controller.signal.aborted || generation !== playbackGenerationRef.current) return;
       setError(caught instanceof Error ? caught.message : 'Unable to get an AI reply');
       setStatus('Unable to respond');
+      setCallState('listening');
     } finally {
       if (generation === playbackGenerationRef.current) {
         requestInFlightRef.current = false;
@@ -392,6 +411,7 @@ export default function AiTestPage() {
     clearSilenceTimer();
     requestInFlightRef.current = true;
     setIsThinking(true);
+    setCallState('processing');
     setStatus('Waiting for customer...');
     const controller = new AbortController();
     requestControllerRef.current = controller;
@@ -411,6 +431,7 @@ export default function AiTestPage() {
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Unable to process silence');
       setStatus('Unable to respond');
+      setCallState('listening');
       requestInFlightRef.current = false;
       setIsThinking(false);
     }
@@ -430,6 +451,7 @@ export default function AiTestPage() {
     setIsListening(false);
     setIsSpeaking(false);
     setIsThinking(false);
+    setCallState('ended');
     setStatus('Finalizing call...');
     recognitionRef.current?.stop();
     window.speechSynthesis?.cancel();
@@ -482,6 +504,9 @@ export default function AiTestPage() {
     setIsListening(false);
     setIsSpeaking(false);
     setIsThinking(false);
+    setCallState('idle');
+    setElapsedSeconds(0);
+    callStartedAtRef.current = 0;
     setStatus('Ready to start');
   }
 
@@ -499,6 +524,7 @@ export default function AiTestPage() {
     setOutcome(null);
     updateMessages([]);
     setStatus('Connecting test call...');
+    setCallState('connecting');
 
     if (!audioContextRef.current) {
       audioContextRef.current = new AudioContext();
@@ -522,6 +548,8 @@ export default function AiTestPage() {
       silenceTimeoutMsRef.current = result.silenceTimeoutMs;
       sessionActiveRef.current = true;
       setIsSessionActive(true);
+      callStartedAtRef.current = Date.now();
+      setElapsedSeconds(0);
       setStage(result.stage);
       setStructured(result.structured);
       setStatus('Call connected');
@@ -533,6 +561,7 @@ export default function AiTestPage() {
       recognition.onstart = () => {
         setIsListening(true);
         setStatus('Listening...');
+        setCallState('listening');
       };
       recognition.onresult = (event) => {
         clearSilenceTimer();
@@ -564,6 +593,7 @@ export default function AiTestPage() {
         sessionActiveRef.current = false;
         setIsSessionActive(false);
         setIsListening(false);
+        setCallState('ended');
       };
       recognition.onend = () => {
         setIsListening(false);
@@ -583,8 +613,25 @@ export default function AiTestPage() {
       setIsSessionActive(false);
       setError(caught instanceof Error ? caught.message : 'Unable to start the test call');
       setStatus('Connection failed');
+      setCallState('ended');
     }
   }
+
+  useEffect(() => {
+    if (!isSessionActive || !callStartedAtRef.current) return;
+    const updateTimer = () => {
+      setElapsedSeconds(Math.floor((Date.now() - callStartedAtRef.current) / 1000));
+    };
+    updateTimer();
+    const timer = window.setInterval(updateTimer, 1000);
+    return () => window.clearInterval(timer);
+  }, [isSessionActive]);
+
+  useEffect(() => {
+    const transcript = transcriptRef.current;
+    if (!transcript) return;
+    transcript.scrollTo({ top: transcript.scrollHeight, behavior: 'smooth' });
+  }, [messages, callState]);
 
   useEffect(() => () => {
     sessionActiveRef.current = false;
@@ -697,46 +744,71 @@ export default function AiTestPage() {
             </section>
           </div>
 
-          <section className="flex min-h-[620px] flex-col rounded-xl border border-slate-200 bg-white p-6 shadow-sm" aria-live="polite">
-            <div className="flex items-start justify-between gap-4">
+          <section className="voice-call-card" aria-live="polite">
+            <div className="voice-call-card__header">
               <div>
-                <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Call lifecycle</p>
-                <p className="mt-1 text-lg font-semibold text-slate-900">{status}</p>
-                <p className="mt-1 text-sm text-slate-500">
+                <p className="voice-call-card__eyebrow">Live call studio</p>
+                <p className="voice-call-card__description">
                   Customer identity verification is disabled for test calls.
                 </p>
                 {structured && (
-                  <p className="mt-2 text-xs text-slate-500">
-                    Stage: <span className="font-semibold text-slate-700">{stage}</span> · Intent: {structured.intent}
+                  <p className="voice-call-card__stage">
+                    Stage: <span>{stage}</span> · Intent: {structured.intent}
                   </p>
                 )}
               </div>
-              <span className={`rounded-full px-3 py-1 text-xs font-semibold ${isSessionActive ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>
-                {isSessionActive ? 'IN PROGRESS' : 'NOT CONNECTED'}
+              <span className={`connection-pill ${isSessionActive ? 'is-connected' : ''}`}>
+                <span className="connection-pill__dot" />
+                {isSessionActive ? 'CONNECTED' : 'NOT CONNECTED'}
               </span>
             </div>
 
-            <div className="mt-6 grid flex-1 gap-6 lg:grid-cols-[240px_minmax(0,1fr)]">
-              <div className="flex flex-col items-center rounded-xl border border-slate-200 bg-slate-50 p-5">
+            <div className="voice-call-card__grid">
+              <div className="voice-stage">
+                <div className="voice-stage__glow" />
                 <div
-                  className={`ai-orb ${isListening ? 'is-listening' : isSpeaking ? 'is-speaking' : isThinking ? 'is-thinking' : 'is-idle'}`}
-                  aria-label={isListening ? 'AI is listening' : isSpeaking ? 'AI is speaking' : isThinking ? 'AI is thinking' : 'AI is ready'}
+                  className={`voice-orb voice-orb--${callState}`}
+                  aria-label={callStateLabels[callState]}
                 >
-                  <span className="ai-orb-ring ai-orb-ring-one" />
-                  <span className="ai-orb-ring ai-orb-ring-two" />
-                  <span className="ai-orb-core">
-                    <svg className="h-10 w-10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M12 18.75a6 6 0 0 0 6-6v-1.5m-6 7.5a6 6 0 0 1-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 0 1-3-3V4.5a3 3 0 1 1 6 0v8.25a3 3 0 0 1-3 3Z" />
-                    </svg>
+                  <span className="voice-orb__ring voice-orb__ring--one" />
+                  <span className="voice-orb__ring voice-orb__ring--two" />
+                  <span className="voice-orb__surface">
+                    <span className="voice-orb__shimmer" />
+                    <span className="voice-orb__core">
+                      {callState === 'processing' ? (
+                        <span className="voice-orb__thinking" aria-hidden="true">
+                          <i /><i /><i />
+                        </span>
+                      ) : (
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M12 18.75a6 6 0 0 0 6-6v-1.5m-6 7.5a6 6 0 0 1-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 0 1-3-3V4.5a3 3 0 1 1 6 0v8.25a3 3 0 0 1-3 3Z" />
+                        </svg>
+                      )}
+                    </span>
                   </span>
                 </div>
-                <p className="mt-4 text-center text-sm font-semibold text-slate-700">
-                  {isListening ? 'Listening' : isSpeaking ? 'Speaking' : isThinking ? 'Thinking' : 'Ready'}
-                </p>
+
+                <div className="voice-status-row">
+                  <span className={`voice-status-chip voice-status-chip--${callState}`}>
+                    <span className="voice-status-chip__dot" />
+                    {callStateLabels[callState]}
+                  </span>
+                  {isSessionActive && (
+                    <span className="voice-timer" aria-label={`Call duration ${elapsedSeconds} seconds`}>
+                      {String(Math.floor(elapsedSeconds / 60)).padStart(2, '0')}:{String(elapsedSeconds % 60).padStart(2, '0')}
+                    </span>
+                  )}
+                </div>
+
+                <div className={`voice-waveform ${callState === 'ai_speaking' || callState === 'listening' ? 'is-active' : ''}`} aria-hidden="true">
+                  {Array.from({ length: 9 }, (_, index) => <span key={index} />)}
+                </div>
+
                 {partialTranscript && (
-                  <p className="mt-3 text-center text-sm italic text-slate-500">Partial: {partialTranscript}</p>
+                  <p className="voice-partial">“{partialTranscript}”</p>
                 )}
-                <div className="mt-6 flex w-full flex-col gap-3">
+
+                <div className="voice-controls">
                   {!isSessionActive ? (
                     <button
                       className="internal-primary-button w-full disabled:opacity-60"
@@ -747,12 +819,12 @@ export default function AiTestPage() {
                       Start test call
                     </button>
                   ) : (
-                    <button className="w-full rounded-lg bg-red-600 px-5 py-3 text-sm font-semibold text-white" type="button" onClick={stopSession}>
-                      End test call
+                    <button className="voice-end-button" type="button" onClick={stopSession}>
+                      End call
                     </button>
                   )}
                   <button
-                    className="w-full rounded-lg border border-slate-300 bg-white px-5 py-3 text-sm font-semibold text-slate-700 disabled:opacity-60"
+                    className="voice-reset-button"
                     type="button"
                     onClick={resetSession}
                     disabled={!messages.length && !outcome}
@@ -762,26 +834,45 @@ export default function AiTestPage() {
                 </div>
               </div>
 
-              <div className="flex min-h-[420px] flex-col rounded-xl border border-slate-200 bg-white p-5">
-                <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Call transcription</p>
-                <div className="mt-4 max-h-[420px] flex-1 space-y-3 overflow-y-auto">
-                {messages.map((message, index) => (
-                  <div key={`${message.role}-${index}`} className={`rounded-lg p-4 text-sm ${message.role === 'user' ? 'ml-12 bg-slate-100' : 'mr-12 bg-brand-50'}`}>
-                    <p className="text-xs font-semibold uppercase text-slate-500">{message.role === 'user' ? 'Customer' : 'AI'}</p>
-                    <p className="mt-1 text-slate-800">{message.content}</p>
-                  </div>
-                ))}
-              </div>
-              {outcome && (
-                <div className="mt-5 w-full max-w-2xl rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm">
-                  <p className="font-semibold text-emerald-900">Outcome: {outcome.outcome.replaceAll('_', ' ')}</p>
-                  <p className="mt-1 text-emerald-800">{outcome.summary}</p>
-                  {structured?.payment_date && <p className="mt-1 text-emerald-800">Promised date: {structured.payment_date}</p>}
-                  {structured?.payment_reason && <p className="mt-1 text-emerald-800">Reason: {structured.payment_reason}</p>}
-                  {structured?.requires_followup && <p className="mt-1 font-medium text-emerald-900">Follow-up required</p>}
+              <div className="transcript-card">
+                <div className="transcript-card__header">
+                  <p>Call transcription</p>
+                  <span>{messages.length} {messages.length === 1 ? 'message' : 'messages'}</span>
                 </div>
-              )}
-              {error && <p role="alert" className="mt-4 text-sm text-red-700">{error}</p>}
+                <div ref={transcriptRef} className="transcript-card__messages">
+                  {messages.length === 0 && (
+                    <div className="transcript-empty">
+                      <span>AI</span>
+                      <p>Your conversation will appear here as the call progresses.</p>
+                    </div>
+                  )}
+                  {messages.map((message, index) => (
+                    <div key={`${message.role}-${index}`} className={`transcript-message transcript-message--${message.role}`}>
+                      <span className="transcript-message__avatar">{message.role === 'user' ? 'YOU' : 'AI'}</span>
+                      <div className="transcript-message__bubble">
+                        <p>{message.content}</p>
+                      </div>
+                    </div>
+                  ))}
+                  {callState === 'processing' && (
+                    <div className="transcript-message transcript-message--assistant transcript-message--typing">
+                      <span className="transcript-message__avatar">AI</span>
+                      <div className="transcript-message__bubble transcript-message__bubble--typing" aria-label="AI is generating a response">
+                        <i /><i /><i />
+                      </div>
+                    </div>
+                  )}
+                </div>
+                {outcome && (
+                  <div className="call-outcome">
+                    <p>Outcome: {outcome.outcome.replaceAll('_', ' ')}</p>
+                    <span>{outcome.summary}</span>
+                    {structured?.payment_date && <span>Promised date: {structured.payment_date}</span>}
+                    {structured?.payment_reason && <span>Reason: {structured.payment_reason}</span>}
+                    {structured?.requires_followup && <strong>Follow-up required</strong>}
+                  </div>
+                )}
+                {error && <p role="alert" className="voice-error">{error}</p>}
               </div>
             </div>
           </section>
