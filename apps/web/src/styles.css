@@ -47,15 +47,11 @@
   color: #fff;
 }
 
-.app-sidebar__brand {
-  display: grid;
-  width: 36px;
-  height: 36px;
-  flex: 0 0 auto;
-  place-items: center;
-  border-radius: 9px;
-  background: var(--internal-accent);
-  font-weight: 700;
+.app-sidebar__brand-link {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 8px;
+  text-decoration: none;
 }
 
 .app-sidebar__nav {
@@ -1453,19 +1449,51 @@ html {
   margin: 0 auto;
 }
 
-.auth-logo {
+.brand-logo {
   display: inline-flex;
   align-items: center;
-  gap: 11px;
-  color: #fff;
-  font-size: 18px;
-  font-weight: 650;
-  letter-spacing: -.02em;
+  gap: 10px;
+  color: #111827;
 }
 
-.auth-logo svg {
+.brand-logo__mark {
   width: 38px;
   height: 38px;
+  flex: 0 0 auto;
+  object-fit: contain;
+}
+
+.brand-logo__wordmark {
+  display: grid;
+  gap: 3px;
+  line-height: 1;
+}
+
+.brand-logo__name {
+  color: #111827;
+  font-size: 18px;
+  font-weight: 750;
+  letter-spacing: -.045em;
+}
+
+.brand-logo__name > span {
+  color: #2563eb;
+}
+
+.brand-logo__tagline {
+  color: #64748b;
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: .19em;
+  white-space: nowrap;
+}
+
+.brand-logo--inverse .brand-logo__name {
+  color: #fff;
+}
+
+.brand-logo--inverse .brand-logo__tagline {
+  color: #a1a1aa;
 }
 
 .auth-back-link {
@@ -1647,11 +1675,19 @@ html {
 }
 
 .auth-form label {
-  display: grid;
-  gap: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
   color: #d4d4d8;
   font-size: 12px;
   font-weight: 600;
+}
+
+.auth-form label input,
+.auth-form label select {
+  flex-basis: 100%;
+  margin-top: 4px;
 }
 
 .auth-form label > span {
@@ -1786,13 +1822,17 @@ html {
     height: 78px;
   }
 
-  .auth-logo {
+  .brand-logo__mark {
+    width: 34px;
+    height: 34px;
+  }
+
+  .brand-logo__name {
     font-size: 16px;
   }
 
-  .auth-logo svg {
-    width: 34px;
-    height: 34px;
+  .brand-logo__tagline {
+    font-size: 7px;
   }
 
   .auth-back-link {

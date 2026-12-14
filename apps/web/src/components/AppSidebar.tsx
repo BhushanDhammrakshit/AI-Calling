@@ -1,4 +1,5 @@
 import { Link, useNavigate } from 'react-router-dom';
+import BrandLogo from './BrandLogo';
 
 export type AppPage =
   | 'dashboard'
@@ -36,12 +37,8 @@ export default function AppSidebar({ active }: AppSidebarProps) {
 
   return (
     <aside className="app-sidebar">
-      <Link className="flex items-center gap-3 px-2" to="/dashboard">
-        <div className="app-sidebar__brand">PL</div>
-        <div>
-          <p className="font-semibold">PromiseLine</p>
-          <p className="text-xs text-slate-400">Business workspace</p>
-        </div>
+      <Link className="app-sidebar__brand-link" to="/dashboard" aria-label="PromiseLine dashboard">
+        <BrandLogo inverse />
       </Link>
       <nav className="app-sidebar__nav">
         {navigation.map((item) => (

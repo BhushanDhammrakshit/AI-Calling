@@ -19,6 +19,7 @@ import {
   Workflow,
   X,
 } from 'lucide-react';
+import BrandLogo from '../components/BrandLogo';
 
 const features = [
   {
@@ -107,25 +108,6 @@ const faqs = [
   },
 ];
 
-function Logo() {
-  return (
-    <span className="flex items-center gap-3">
-      <svg className="h-9 w-9" viewBox="0 0 40 40" fill="none" aria-hidden="true">
-        <defs>
-          <linearGradient id="promise-gradient" x1="4" y1="36" x2="36" y2="4">
-            <stop stopColor="#8b5cf6" />
-            <stop offset=".52" stopColor="#ec4899" />
-            <stop offset="1" stopColor="#fb923c" />
-          </linearGradient>
-        </defs>
-        <rect x="2" y="2" width="36" height="36" rx="11" fill="url(#promise-gradient)" />
-        <path d="M12 22.5h4l2.5-8 3.2 11 2.3-7H28" stroke="white" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
-      </svg>
-      <span className="text-lg font-semibold tracking-tight">PromiseLine</span>
-    </span>
-  );
-}
-
 function Waveform({ compact = false }: { compact?: boolean }) {
   const heights = compact
     ? [12, 18, 25, 15, 30, 22, 14, 26, 18, 12]
@@ -175,7 +157,7 @@ export default function LandingPage() {
 
       <nav className={`site-nav ${scrolled ? 'site-nav--scrolled' : ''}`} aria-label="Main navigation">
         <div className="mx-auto flex h-20 max-w-7xl items-center justify-between px-5 lg:px-8">
-          <Link to="/" aria-label="PromiseLine home"><Logo /></Link>
+          <Link to="/" aria-label="PromiseLine home"><BrandLogo inverse /></Link>
           <div className="hidden items-center gap-8 lg:flex">
             <a href="#product">Product</a>
             <a href="#how-it-works">How it works</a>
@@ -414,7 +396,7 @@ export default function LandingPage() {
       <footer>
         <div className="footer-grid">
           <div>
-            <Link to="/" aria-label="PromiseLine home"><Logo /></Link>
+            <Link to="/" aria-label="PromiseLine home"><BrandLogo inverse /></Link>
             <p>Polite, multilingual AI voice calling that turns payment conversations into clear next steps.</p>
             <div className="social-links">
               <a href="https://www.linkedin.com" target="_blank" rel="noreferrer" aria-label="LinkedIn">
