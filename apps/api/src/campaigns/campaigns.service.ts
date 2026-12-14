@@ -5,12 +5,12 @@ import {
   OnModuleDestroy,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import { CampaignStatus } from '@prisma/client';
 import { Queue } from 'bullmq';
 import IORedis from 'ioredis';
 import { PrismaService } from '../prisma/prisma.service';
 import { hasRecordedCallConsent } from '../customers/call-consent';
 import { CreateCampaignDto } from './dto/create-campaign.dto';
+import { CampaignStatus } from '../prisma-enums';
 
 interface CallJobData {
   callId: string;

@@ -5,7 +5,6 @@ import {
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import { CallOutcome } from '@prisma/client';
 import { SarvamAI, SarvamAIClient } from 'sarvamai';
 import { PrismaService } from '../prisma/prisma.service';
 import { hasRecordedCallConsent } from '../customers/call-consent';
@@ -15,6 +14,7 @@ import {
   SpeechDto,
   StartAiTestDto,
 } from './dto/chat-with-ai.dto';
+import { CallOutcome } from '../prisma-enums';
 
 /* ------------------------------------------------------------------------
  * Core types (previously imported from '@ai-calling/payment-workflow').

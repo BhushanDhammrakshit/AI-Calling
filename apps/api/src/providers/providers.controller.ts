@@ -1,8 +1,8 @@
 import { BadRequestException, Body, Controller, Header, Post, Query, UnauthorizedException } from '@nestjs/common';
-import { CallStatus } from '@prisma/client';
 import { createHmac, timingSafeEqual } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { Public } from '../auth/public.decorator';
+import { CallStatus } from '../prisma-enums';
 
 const providerStatuses: Record<string, CallStatus> = {
   queued: CallStatus.INITIATED,
