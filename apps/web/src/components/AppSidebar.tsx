@@ -31,7 +31,7 @@ export default function AppSidebar({ active }: AppSidebarProps) {
   function logout() {
     localStorage.removeItem('accessToken');
     localStorage.removeItem('refreshToken');
-    navigate('/login', { replace: true });
+    navigate('/', { replace: true });
   }
 
   return (

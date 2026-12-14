@@ -650,6 +650,7 @@ export default function AiTestPage() {
   return (
     <InternalLayout
       active="ai-test"
+      theme="landing"
       eyebrow="Realistic browser call simulation"
       title="Test the AI call"
       description="Use a campaign, speak naturally, interrupt the AI, and review the persisted call outcome."
@@ -657,7 +658,7 @@ export default function AiTestPage() {
 
         <div className="mt-6 grid gap-6 xl:grid-cols-[360px_minmax(0,1fr)]">
           <div className="space-y-6">
-            <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+            <section className="ai-context-card">
               <h2 className="font-semibold text-slate-900">Call context</h2>
               <label className="mt-4 block text-sm font-medium text-slate-700">Customer
                 <select
@@ -878,7 +879,7 @@ export default function AiTestPage() {
           </section>
         </div>
 
-        <section className="mt-6 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+        <section className="ai-history-card">
           <h2 className="font-semibold text-slate-900">Test call history</h2>
           <p className="mt-1 text-sm text-slate-500">Test calls stay here and are excluded from the production call history.</p>
           {testCallsQuery.isLoading && <p className="mt-4 text-sm text-slate-500">Loading test calls...</p>}

@@ -1,6 +1,7 @@
 import { FormEvent, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { apiRequest } from '../lib/api';
+import AuthLayout from '../components/AuthLayout';
 
 interface RegisterResponse {
   accessToken: string;
@@ -57,46 +58,51 @@ export default function RegisterPage() {
   }
 
   return (
-    <main className="flex min-h-screen items-center justify-center bg-slate-950 px-4 py-10">
-      <form onSubmit={submit} className="w-full max-w-xl rounded-2xl bg-white p-8 shadow-2xl">
-        <h1 className="text-2xl font-bold text-slate-900">Create your account</h1>
-        <p className="mt-1 text-sm text-slate-500">Set up your PromiseLine business workspace</p>
-        <div className="mt-6 grid gap-4 sm:grid-cols-2">
-          <label className="text-sm font-medium text-slate-700">
-            Business name <span className="text-red-600">*</span>
+    <AuthLayout mode="register">
+      <div className="auth-card__heading">
+        <p>Start your workspace</p>
+        <h2>Create your PromiseLine account</h2>
+        <span>Set up your business workspace in a few steps.</span>
+      </div>
+      <form onSubmit={submit} className="auth-form">
+        <div className="auth-form__grid">
+          <label>
+            Business name <span>*</span>
             <input
-              className="mt-2 w-full rounded-lg border border-slate-300 px-3 py-2"
               maxLength={200}
+              autoComplete="organization"
               required
               value={form.businessName}
               onChange={(event) => updateField('businessName', event.target.value)}
+              placeholder="Your company"
             />
           </label>
-          <label className="text-sm font-medium text-slate-700">
-            Your name <span className="text-red-600">*</span>
+          <label>
+            Your name <span>*</span>
             <input
-              className="mt-2 w-full rounded-lg border border-slate-300 px-3 py-2"
               maxLength={100}
+              autoComplete="name"
               required
               value={form.ownerName}
               onChange={(event) => updateField('ownerName', event.target.value)}
+              placeholder="Full name"
             />
           </label>
-          <label className="text-sm font-medium text-slate-700">
-            Work email <span className="text-red-600">*</span>
+          <label>
+            Work email <span>*</span>
             <input
-              className="mt-2 w-full rounded-lg border border-slate-300 px-3 py-2"
               type="email"
               maxLength={254}
+              autoComplete="email"
               required
               value={form.email}
               onChange={(event) => updateField('email', event.target.value)}
+              placeholder="you@company.com"
             />
           </label>
-          <label className="text-sm font-medium text-slate-700">
-            Password <span className="text-red-600">*</span>
+          <label>
+            Password <span>*</span>
             <input
-              className="mt-2 w-full rounded-lg border border-slate-300 px-3 py-2"
               type="password"
               minLength={8}
               maxLength={128}
@@ -104,43 +110,44 @@ export default function RegisterPage() {
               required
               value={form.password}
               onChange={(event) => updateField('password', event.target.value)}
+              placeholder="8 characters minimum"
             />
           </label>
-          <label className="text-sm font-medium text-slate-700">
-            Mobile number <span className="text-red-600">*</span>
+          <label>
+            Mobile number <span>*</span>
             <input
-              className="mt-2 w-full rounded-lg border border-slate-300 px-3 py-2"
               type="tel"
               maxLength={32}
+              autoComplete="tel"
               required
               value={form.mobileNumber}
               onChange={(event) => updateField('mobileNumber', event.target.value)}
+              placeholder="+91 98765 43210"
             />
           </label>
-          <label className="text-sm font-medium text-slate-700">
-            Business type <span className="text-red-600">*</span>
+          <label>
+            Business type <span>*</span>
             <input
-              className="mt-2 w-full rounded-lg border border-slate-300 px-3 py-2"
               maxLength={100}
               required
               value={form.businessType}
               onChange={(event) => updateField('businessType', event.target.value)}
+              placeholder="e.g. Fintech"
             />
           </label>
-          <label className="text-sm font-medium text-slate-700">
-            Country <span className="text-red-600">*</span>
+          <label>
+            Country <span>*</span>
             <input
-              className="mt-2 w-full rounded-lg border border-slate-300 px-3 py-2"
               maxLength={100}
+              autoComplete="country-name"
               required
               value={form.country}
               onChange={(event) => updateField('country', event.target.value)}
             />
           </label>
-          <label className="text-sm font-medium text-slate-700">
-            Preferred language <span className="text-red-600">*</span>
+          <label>
+            Preferred language <span>*</span>
             <select
-              className="mt-2 w-full rounded-lg border border-slate-300 bg-white px-3 py-2"
               value={form.preferredLanguage}
               onChange={(event) => updateField('preferredLanguage', event.target.value)}
             >
@@ -148,18 +155,18 @@ export default function RegisterPage() {
             </select>
           </label>
         </div>
-        {error && <p role="alert" className="mt-4 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
+        {error && <p role="alert" className="auth-error">{error}</p>}
         <button
-          className="mt-6 w-full rounded-lg bg-brand-600 px-4 py-2.5 font-semibold text-white hover:bg-brand-700 disabled:cursor-not-allowed disabled:opacity-60"
+          className="auth-submit"
           type="submit"
           disabled={isSubmitting}
         >
           {isSubmitting ? 'Creating account...' : 'Create account'}
         </button>
-        <p className="mt-4 text-center text-sm text-slate-600">
-          Already have an account? <Link className="font-semibold text-brand-700 hover:underline" to="/login">Sign in</Link>
-        </p>
       </form>
-    </main>
+      <p className="auth-switch">
+        Already have an account? <Link to="/login">Sign in</Link>
+      </p>
+    </AuthLayout>
   );
 }
