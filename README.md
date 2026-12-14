@@ -63,7 +63,7 @@ Campaigns can be started manually 24 hours a day. Call recording is disabled; au
 | `JWT_REFRESH_SECRET` | Refresh-token signing secret, at least 32 characters |
 | `JWT_ACCESS_TTL` | Access-token lifetime, for example `15m` |
 | `JWT_REFRESH_TTL` | Reserved refresh-token lifetime configuration |
-| `CORS_ORIGIN` | Comma-separated frontend origins |
+| `CORS_ORIGIN` | Comma-separated frontend origins; `http://localhost:5173` is always allowed |
 | `PORT` | API port |
 | `VITE_API_URL` | Browser-visible API base URL |
 | `API_PUBLIC_URL` | Public HTTPS API URL used for Plivo callbacks |
