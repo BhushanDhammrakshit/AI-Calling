@@ -1,6 +1,12 @@
 {
   "version": 2,
-  "buildCommand": "npm run prisma:generate",
+  "buildCommand": "npm run build",
+  "builds": [
+    {
+      "src": "api/index.ts",
+      "use": "@vercel/node"
+    }
+  ],
   "routes": [
     {
       "src": "/api/(.*)",
