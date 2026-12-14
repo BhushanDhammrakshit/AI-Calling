@@ -30,20 +30,27 @@ interface CallJobData {
 
 @Injectable()
 export class CampaignsService implements OnModuleDestroy {
-  private readonly connection: IORedis;
-  private readonly queue: Queue<CallJobData>;
+  private connection?: IORedis;
+  private queue?: Queue<CallJobData>;
 
-  constructor(private readonly prisma: PrismaService) {
-    this.connection = new IORedis(process.env.REDIS_URL ?? 'redis://localhost:6379', {
-      maxRetriesPerRequest: null,
-      enableReadyCheck: false,
-    });
-    this.queue = new Queue<CallJobData>('campaign-processing', { connection: this.connection });
+  constructor(private readonly prisma: PrismaService) {}
+
+  private getQueue(): Queue<CallJobData> {
+    if (!this.queue) {
+      this.connection = new IORedis(process.env.REDIS_URL ?? 'redis://localhost:6379', {
+        maxRetriesPerRequest: null,
+        enableReadyCheck: false,
+      });
+      this.queue = new Queue<CallJobData>('campaign-processing', {
+        connection: this.connection,
+      });
+    }
+    return this.queue;
   }
 
   async onModuleDestroy() {
-    await this.queue.close();
-    await this.connection.quit();
+    await this.queue?.close();
+    await this.connection?.quit();
   }
 
   findAll(tenantId: string) {
@@ -118,7 +125,7 @@ export class CampaignsService implements OnModuleDestroy {
     if (updated.count !== 1) throw new ConflictException('Campaign has already been started');
 
     try {
-      await this.queue.addBulk(campaign.calls.map((call) => ({
+      await this.getQueue().addBulk(campaign.calls.map((call) => ({
         name: 'place-call',
         data: {
           callId: call.id,
