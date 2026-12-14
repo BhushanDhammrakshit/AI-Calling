@@ -1,4 +1,4 @@
-import { Body, Controller, Post, Req } from '@nestjs/common';
+import { Body, Controller, Get, Post, Req } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Request } from 'express';
 import { AuthenticatedPrincipal } from '../tenants/tenant-context.service';
@@ -19,6 +19,11 @@ interface AuthenticatedRequest extends Request {
 @Controller('ai-test')
 export class AiTestController {
   constructor(private readonly aiTest: AiTestService) {}
+
+  @Get('calls')
+  calls(@Req() req: AuthenticatedRequest) {
+    return this.aiTest.findTestCalls(req.user.tenantId);
+  }
 
   @Post('start')
   start(@Req() req: AuthenticatedRequest, @Body() dto: StartAiTestDto) {

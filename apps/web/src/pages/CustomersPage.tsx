@@ -1,8 +1,9 @@
 import { FormEvent, useState } from 'react';
-import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiRequest } from '../lib/api';
 import { CustomerImportRow, parseCustomerCsv } from '../lib/customer-import';
+import InternalLayout from '../components/InternalLayout';
+import { StatCard, StatusPill, statusTone } from '../components/InternalUi';
 
 type PaymentStatus =
   | 'PENDING'
@@ -76,7 +77,7 @@ const initialForm: NewCustomer = {
   pendingAmount: '',
   dueDate: '',
   paymentStatus: 'PENDING',
-  consentStatus: 'UNVERIFIED',
+  consentStatus: 'CONSENTED',
   consentSource: '',
   customerNotes: '',
 };
@@ -229,26 +230,12 @@ export default function CustomersPage() {
   const customers = customerQuery.data?.items ?? [];
 
   return (
-    <main className="min-h-screen bg-slate-100 lg:flex">
-      <aside className="bg-slate-950 px-4 py-5 text-white lg:w-64 lg:px-5">
-        <div className="flex items-center gap-3 px-2">
-          <div className="grid h-9 w-9 place-items-center rounded-lg bg-brand-500 font-bold">AC</div>
-          <div><p className="font-semibold">AI Calling</p><p className="text-xs text-slate-400">Business workspace</p></div>
-        </div>
-        <nav className="mt-8 grid grid-cols-2 gap-1 lg:grid-cols-1">
-          <Link className="rounded-lg px-3 py-2 text-sm text-slate-300 hover:bg-slate-900" to="/dashboard">Dashboard</Link>
-          <Link className="rounded-lg bg-brand-600 px-3 py-2 text-sm text-white" to="/customers">Customers</Link>
-          <Link className="rounded-lg px-3 py-2 text-sm text-slate-300 hover:bg-slate-900" to="/campaigns">Campaigns</Link>
-          <Link className="rounded-lg px-3 py-2 text-sm text-slate-300 hover:bg-slate-900" to="/calls">Call history</Link>
-          <Link className="rounded-lg px-3 py-2 text-sm text-slate-300 hover:bg-slate-900" to="/operations">Follow-ups & payments</Link>
-          <Link className="rounded-lg px-3 py-2 text-sm text-slate-300 hover:bg-slate-900" to="/ai-test">Test AI</Link>
-          <Link className="rounded-lg px-3 py-2 text-sm text-slate-300 hover:bg-slate-900" to="/team">Team</Link>
-        </nav>
-      </aside>
-      <section className="flex-1 p-4 md:p-8">
-        <header className="flex flex-wrap items-center justify-between gap-3">
-          <div><p className="text-sm text-slate-500">Workspace</p><h1 className="text-2xl font-bold text-slate-900">Customers</h1></div>
-          <div className="flex flex-wrap gap-2">
+    <InternalLayout
+      active="customers"
+      eyebrow="People"
+      title="Customers"
+      actions={
+        <>
             <label className="cursor-pointer rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">
               {importCustomers.isPending ? 'Importing...' : 'Import CSV'}
               <input
@@ -263,25 +250,31 @@ export default function CustomersPage() {
               />
             </label>
             <button
-              className="rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-700"
+              className="internal-primary-button"
               onClick={toggleCustomerForm}
               type="button"
             >
-              {showForm ? 'Cancel' : 'Add customer'}
+              {showForm ? 'Cancel' : '+ New customer'}
             </button>
-          </div>
-        </header>
-        <p className="mt-2 text-xs text-slate-500">CSV columns: customerName, mobileNumber; optional: email, preferredLanguage, contractNumber, pendingAmount, dueDate, consentStatus. Call consent defaults to unverified.</p>
+        </>
+      }
+    >
+        <div className="mt-8 grid gap-4 sm:grid-cols-3">
+          <StatCard label="Total customers" value={customerQuery.data?.total ?? customers.length} />
+          <StatCard label="Consent verified" value={customers.filter((customer) => customer.consentStatus === 'CONSENTED').length} />
+          <StatCard label="Opted out" value={customers.filter((customer) => customer.consentStatus === 'OPTED_OUT').length} />
+        </div>
+        <p className="mt-2 text-xs text-slate-500">CSV columns: customerName, mobileNumber; optional: email, preferredLanguage, contractNumber, pendingAmount, dueDate, consentStatus. Call consent defaults to consent verified for new customers.</p>
         {importMessage && <p role="status" className={`mt-3 text-sm ${importCustomers.error ? 'text-red-700' : 'text-emerald-700'}`}>{importMessage}</p>}
 
         {showForm && (
           <form onSubmit={submit} className="mt-6 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
             <h2 className="font-semibold text-slate-900">{editingCustomerId ? 'Edit customer' : 'New customer'}</h2>
             <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-              <label className="text-sm font-medium text-slate-700">Name
+              <label className="text-sm font-medium text-slate-700">Name <span className="text-red-600">*</span>
                 <input className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" maxLength={200} required value={form.customerName} onChange={(event) => setForm({ ...form, customerName: event.target.value })} />
               </label>
-              <label className="text-sm font-medium text-slate-700">Mobile number
+              <label className="text-sm font-medium text-slate-700">Mobile number <span className="text-red-600">*</span>
                 <input className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" type="tel" maxLength={32} required value={form.mobileNumber} onChange={(event) => setForm({ ...form, mobileNumber: event.target.value })} />
               </label>
               <label className="text-sm font-medium text-slate-700">Email
@@ -293,7 +286,7 @@ export default function CustomersPage() {
                 </select>
               </label>
               {form.consentStatus === 'CONSENTED' && (
-                <label className="text-sm font-medium text-slate-700">Consent source (required)
+                <label className="text-sm font-medium text-slate-700">Consent source <span className="text-red-600">*</span>
                   <input className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" maxLength={200} required value={form.consentSource} onChange={(event) => setForm({ ...form, consentSource: event.target.value })} placeholder="e.g. signed form, website opt-in" />
                 </label>
               )}
@@ -326,7 +319,7 @@ export default function CustomersPage() {
               </label>
             </div>
             {formError && <p role="alert" className="mt-4 text-sm text-red-700">{formError}</p>}
-            <button className="mt-4 rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60" type="submit" disabled={saveCustomer.isPending}>
+            <button className="internal-primary-button mt-4 disabled:opacity-60" type="submit" disabled={saveCustomer.isPending}>
               {saveCustomer.isPending ? 'Saving...' : editingCustomerId ? 'Save changes' : 'Save customer'}
             </button>
           </form>
@@ -354,8 +347,8 @@ export default function CustomersPage() {
                       <td className="px-3 py-3"><p className="font-medium text-slate-900">{customer.customerName}</p><p className="text-xs text-slate-500">{customer.email ?? 'No email'}</p></td>
                       <td className="px-3 py-3">{customer.mobileNumber}</td>
                       <td className="px-3 py-3">{customer.pendingAmount ?? '—'}</td>
-                      <td className="px-3 py-3">{customer.paymentStatus.replaceAll('_', ' ')}</td>
-                      <td className="px-3 py-3">{customer.consentStatus ?? 'UNVERIFIED'}</td>
+                      <td className="px-3 py-3"><StatusPill tone={statusTone(customer.paymentStatus)}>{customer.paymentStatus.replaceAll('_', ' ')}</StatusPill></td>
+                      <td className="px-3 py-3"><StatusPill tone={statusTone(customer.consentStatus ?? 'UNVERIFIED')}>{customer.consentStatus ?? 'UNVERIFIED'}</StatusPill></td>
                       <td className="px-3 py-3">{customer.dueDate ? new Date(customer.dueDate).toLocaleDateString() : '—'}</td>
                       <td className="px-3 py-3">
                         <div className="flex items-center gap-3">
@@ -371,7 +364,6 @@ export default function CustomersPage() {
             </div>
           )}
         </div>
-      </section>
-    </main>
+    </InternalLayout>
   );
 }

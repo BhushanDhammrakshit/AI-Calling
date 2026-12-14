@@ -1,5 +1,5 @@
 import { FormEvent, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { apiRequest } from '../lib/api';
 
 interface RegisterResponse {
@@ -19,7 +19,6 @@ const languages = [
 ];
 
 export default function RegisterPage() {
-  const navigate = useNavigate();
   const [form, setForm] = useState({
     businessName: '',
     ownerName: '',
@@ -45,7 +44,7 @@ export default function RegisterPage() {
       });
       localStorage.setItem('accessToken', result.accessToken);
       localStorage.setItem('refreshToken', result.refreshToken);
-      navigate('/dashboard');
+      window.location.assign('/dashboard');
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Registration failed');
     } finally {
@@ -61,10 +60,10 @@ export default function RegisterPage() {
     <main className="flex min-h-screen items-center justify-center bg-slate-950 px-4 py-10">
       <form onSubmit={submit} className="w-full max-w-xl rounded-2xl bg-white p-8 shadow-2xl">
         <h1 className="text-2xl font-bold text-slate-900">Create your account</h1>
-        <p className="mt-1 text-sm text-slate-500">Set up your AI Calling business workspace</p>
+        <p className="mt-1 text-sm text-slate-500">Set up your PromiseLine business workspace</p>
         <div className="mt-6 grid gap-4 sm:grid-cols-2">
           <label className="text-sm font-medium text-slate-700">
-            Business name
+            Business name <span className="text-red-600">*</span>
             <input
               className="mt-2 w-full rounded-lg border border-slate-300 px-3 py-2"
               maxLength={200}
@@ -74,7 +73,7 @@ export default function RegisterPage() {
             />
           </label>
           <label className="text-sm font-medium text-slate-700">
-            Your name
+            Your name <span className="text-red-600">*</span>
             <input
               className="mt-2 w-full rounded-lg border border-slate-300 px-3 py-2"
               maxLength={100}
@@ -84,7 +83,7 @@ export default function RegisterPage() {
             />
           </label>
           <label className="text-sm font-medium text-slate-700">
-            Work email
+            Work email <span className="text-red-600">*</span>
             <input
               className="mt-2 w-full rounded-lg border border-slate-300 px-3 py-2"
               type="email"
@@ -95,7 +94,7 @@ export default function RegisterPage() {
             />
           </label>
           <label className="text-sm font-medium text-slate-700">
-            Password
+            Password <span className="text-red-600">*</span>
             <input
               className="mt-2 w-full rounded-lg border border-slate-300 px-3 py-2"
               type="password"
@@ -108,7 +107,7 @@ export default function RegisterPage() {
             />
           </label>
           <label className="text-sm font-medium text-slate-700">
-            Mobile number
+            Mobile number <span className="text-red-600">*</span>
             <input
               className="mt-2 w-full rounded-lg border border-slate-300 px-3 py-2"
               type="tel"
@@ -119,7 +118,7 @@ export default function RegisterPage() {
             />
           </label>
           <label className="text-sm font-medium text-slate-700">
-            Business type
+            Business type <span className="text-red-600">*</span>
             <input
               className="mt-2 w-full rounded-lg border border-slate-300 px-3 py-2"
               maxLength={100}
@@ -129,7 +128,7 @@ export default function RegisterPage() {
             />
           </label>
           <label className="text-sm font-medium text-slate-700">
-            Country
+            Country <span className="text-red-600">*</span>
             <input
               className="mt-2 w-full rounded-lg border border-slate-300 px-3 py-2"
               maxLength={100}
@@ -139,7 +138,7 @@ export default function RegisterPage() {
             />
           </label>
           <label className="text-sm font-medium text-slate-700">
-            Preferred language
+            Preferred language <span className="text-red-600">*</span>
             <select
               className="mt-2 w-full rounded-lg border border-slate-300 bg-white px-3 py-2"
               value={form.preferredLanguage}

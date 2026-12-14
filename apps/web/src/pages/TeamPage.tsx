@@ -1,7 +1,8 @@
 import { FormEvent, useState } from 'react';
-import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiRequest } from '../lib/api';
+import InternalLayout from '../components/InternalLayout';
+import { StatusPill, statusTone } from '../components/InternalUi';
 
 interface TeamMember {
   id: string;
@@ -70,24 +71,7 @@ export default function TeamPage() {
   }
 
   return (
-    <main className="min-h-screen bg-slate-100 lg:flex">
-      <aside className="bg-slate-950 px-4 py-5 text-white lg:w-64 lg:px-5">
-        <div className="flex items-center gap-3 px-2">
-          <div className="grid h-9 w-9 place-items-center rounded-lg bg-brand-500 font-bold">AC</div>
-          <div><p className="font-semibold">AI Calling</p><p className="text-xs text-slate-400">Business workspace</p></div>
-        </div>
-        <nav className="mt-8 grid grid-cols-2 gap-1 lg:grid-cols-1">
-          <Link className="rounded-lg px-3 py-2 text-sm text-slate-300 hover:bg-slate-900" to="/dashboard">Dashboard</Link>
-          <Link className="rounded-lg px-3 py-2 text-sm text-slate-300 hover:bg-slate-900" to="/customers">Customers</Link>
-          <Link className="rounded-lg px-3 py-2 text-sm text-slate-300 hover:bg-slate-900" to="/campaigns">Campaigns</Link>
-          <Link className="rounded-lg px-3 py-2 text-sm text-slate-300 hover:bg-slate-900" to="/calls">Call history</Link>
-          <Link className="rounded-lg px-3 py-2 text-sm text-slate-300 hover:bg-slate-900" to="/operations">Follow-ups & payments</Link>
-          <Link className="rounded-lg px-3 py-2 text-sm text-slate-300 hover:bg-slate-900" to="/ai-test">Test AI</Link>
-          <Link className="rounded-lg bg-brand-600 px-3 py-2 text-sm text-white" to="/team">Team</Link>
-        </nav>
-      </aside>
-      <section className="flex-1 p-4 md:p-8">
-        <header><p className="text-sm text-slate-500">Workspace</p><h1 className="text-2xl font-bold text-slate-900">Team members</h1></header>
+    <InternalLayout active="team" eyebrow="Workspace" title="Team">
         {message && <p role="status" className={`mt-4 text-sm ${invitation ? 'text-emerald-700' : 'text-red-700'}`}>{message}</p>}
         <form onSubmit={submit} className="mt-6 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
           <h2 className="font-semibold text-slate-900">Invite a teammate</h2>
@@ -116,7 +100,7 @@ export default function TeamPage() {
               <button className="mt-2 text-sm font-semibold text-emerald-800 hover:underline" type="button" onClick={() => void copyInvitation()}>Copy link</button>
             </div>
           )}
-          <button className="mt-4 rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60" type="submit" disabled={createInvitation.isPending}>
+          <button className="internal-primary-button mt-4 disabled:opacity-60" type="submit" disabled={createInvitation.isPending}>
             {createInvitation.isPending ? 'Creating...' : 'Create invitation'}
           </button>
         </form>
@@ -129,12 +113,11 @@ export default function TeamPage() {
             {(membersQuery.data ?? []).map((member) => (
               <article key={member.id} className="flex flex-wrap items-center justify-between gap-2 py-3">
                 <div><p className="font-medium text-slate-900">{member.name}</p><p className="text-sm text-slate-500">{member.email}{member.mobileNumber ? ` · ${member.mobileNumber}` : ''}</p></div>
-                <p className="text-sm text-slate-600">{member.role.name} · {member.status}</p>
+                <div className="flex flex-wrap gap-2"><StatusPill tone={statusTone(member.role.name)}>{member.role.name}</StatusPill><StatusPill tone={statusTone(member.status)}>{member.status}</StatusPill></div>
               </article>
             ))}
           </div>
         </section>
-      </section>
-    </main>
+    </InternalLayout>
   );
 }

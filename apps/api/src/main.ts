@@ -32,7 +32,7 @@ async function bootstrap(): Promise<void> {
   );
 
   const config = new DocumentBuilder()
-    .setTitle('AI Calling SaaS API')
+    .setTitle('PromiseLine API')
     .setDescription('Multi-tenant AI voice calling platform')
     .setVersion('1.0')
     .addBearerAuth()

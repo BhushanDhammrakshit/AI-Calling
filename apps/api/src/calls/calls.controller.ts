@@ -19,7 +19,10 @@ export class CallsController {
     const parsedLimit = Number(limit ?? 50);
     const take = Number.isInteger(parsedLimit) ? Math.min(Math.max(parsedLimit, 1), 100) : 50;
     return this.prisma.call.findMany({
-      where: { tenantId: req.user.tenantId },
+      where: {
+        tenantId: req.user.tenantId,
+        providerCallId: { not: null },
+      },
       include: {
         customer: { select: { id: true, customerName: true, mobileNumber: true } },
         campaign: { select: { id: true, name: true } },

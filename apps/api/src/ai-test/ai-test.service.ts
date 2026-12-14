@@ -690,6 +690,18 @@ function applyConversationTurn(params: ApplyTurnParams): ConversationWorkflowRes
 export class AiTestService {
   constructor(private readonly prisma: PrismaService) {}
 
+  async findTestCalls(tenantId: string) {
+    return this.prisma.call.findMany({
+      where: { tenantId, providerCallId: null },
+      include: {
+        customer: { select: { customerName: true, mobileNumber: true } },
+        campaign: { select: { name: true } },
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 50,
+    });
+  }
+
   async start(tenantId: string, dto: StartAiTestDto): Promise<TestCallContext> {
     const [tenant, customer] = await Promise.all([
       this.prisma.tenant.findFirst({ where: { id: tenantId } }),

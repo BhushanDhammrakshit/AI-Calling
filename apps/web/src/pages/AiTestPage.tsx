@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiRequest } from '../lib/api';
+import InternalLayout from '../components/InternalLayout';
 
 interface Customer {
   id: string;
@@ -16,6 +16,16 @@ interface Customer {
   paymentStatus: string;
   customerNotes: string | null;
   consentStatus: string | null;
+}
+
+interface TestCallRecord {
+  id: string;
+  status: string;
+  outcome: string | null;
+  summary: string | null;
+  createdAt: string;
+  customer: { customerName: string; mobileNumber: string };
+  campaign: { name: string } | null;
 }
 
 interface Campaign {
@@ -125,6 +135,7 @@ function wait(milliseconds: number): Promise<void> {
 }
 
 export default function AiTestPage() {
+  const queryClient = useQueryClient();
   const [customerId, setCustomerId] = useState('');
   const [campaignId, setCampaignId] = useState('');
   const [knowledgeBase, setKnowledgeBase] = useState('');
@@ -132,6 +143,7 @@ export default function AiTestPage() {
   const [useTelephoneAudio, setUseTelephoneAudio] = useState(true);
   const [isSessionActive, setIsSessionActive] = useState(false);
   const [isListening, setIsListening] = useState(false);
+  const [isSpeaking, setIsSpeaking] = useState(false);
   const [isThinking, setIsThinking] = useState(false);
   const [status, setStatus] = useState('Ready to start');
   const [partialTranscript, setPartialTranscript] = useState('');
@@ -158,6 +170,10 @@ export default function AiTestPage() {
   const customersQuery = useQuery({
     queryKey: ['ai-test-customers'],
     queryFn: loadCustomers,
+  });
+  const testCallsQuery = useQuery({
+    queryKey: ['ai-test-calls'],
+    queryFn: () => apiRequest<TestCallRecord[]>('/ai-test/calls'),
   });
   const campaignsQuery = useQuery({
     queryKey: ['ai-test-campaigns'],
@@ -234,12 +250,14 @@ export default function AiTestPage() {
     utterance.rate = 0.95;
     utterance.onend = () => {
       if (generation === playbackGenerationRef.current) {
+        setIsSpeaking(false);
         resumeListening();
         flushPendingCustomerSpeech();
       }
     };
     utterance.onerror = () => {
       if (generation === playbackGenerationRef.current) {
+        setIsSpeaking(false);
         setError('The AI reply could not be played.');
         setStatus('Voice output failed');
         resumeListening();
@@ -255,6 +273,7 @@ export default function AiTestPage() {
     activeAudioSourceRef.current?.stop();
     activeAudioSourceRef.current = null;
     setStatus('AI is speaking');
+    setIsSpeaking(true);
 
     try {
       const result = await apiRequest<{ audioBase64: string; contentType: string }>('/ai-test/speech', {
@@ -289,6 +308,7 @@ export default function AiTestPage() {
       source.onended = () => {
         if (activeAudioSourceRef.current === source) activeAudioSourceRef.current = null;
         if (generation === playbackGenerationRef.current) {
+          setIsSpeaking(false);
           onEnded?.();
           if (!onEnded) {
             resumeListening();
@@ -408,6 +428,7 @@ export default function AiTestPage() {
     pendingCustomerSpeechRef.current = [];
     setIsSessionActive(false);
     setIsListening(false);
+    setIsSpeaking(false);
     setIsThinking(false);
     setStatus('Finalizing call...');
     recognitionRef.current?.stop();
@@ -423,6 +444,7 @@ export default function AiTestPage() {
           messages: messagesRef.current,
         }),
       });
+      await queryClient.invalidateQueries({ queryKey: ['ai-test-calls'] });
       setOutcome(result);
       setStatus('Call completed');
     } catch (caught) {
@@ -458,6 +480,7 @@ export default function AiTestPage() {
     setError('');
     setIsSessionActive(false);
     setIsListening(false);
+    setIsSpeaking(false);
     setIsThinking(false);
     setStatus('Ready to start');
   }
@@ -578,29 +601,12 @@ export default function AiTestPage() {
   }, []);
 
   return (
-    <main className="min-h-screen bg-slate-100 lg:flex">
-      <aside className="bg-slate-950 px-4 py-5 text-white lg:w-64 lg:px-5">
-        <div className="flex items-center gap-3 px-2">
-          <div className="grid h-9 w-9 place-items-center rounded-lg bg-brand-500 font-bold">AC</div>
-          <div><p className="font-semibold">AI Calling</p><p className="text-xs text-slate-400">Business workspace</p></div>
-        </div>
-        <nav className="mt-8 grid grid-cols-2 gap-1 lg:grid-cols-1">
-          <Link className="rounded-lg px-3 py-2 text-sm text-slate-300 hover:bg-slate-900" to="/dashboard">Dashboard</Link>
-          <Link className="rounded-lg px-3 py-2 text-sm text-slate-300 hover:bg-slate-900" to="/customers">Customers</Link>
-          <Link className="rounded-lg px-3 py-2 text-sm text-slate-300 hover:bg-slate-900" to="/campaigns">Campaigns</Link>
-          <Link className="rounded-lg px-3 py-2 text-sm text-slate-300 hover:bg-slate-900" to="/calls">Call history</Link>
-          <Link className="rounded-lg px-3 py-2 text-sm text-slate-300 hover:bg-slate-900" to="/operations">Follow-ups & payments</Link>
-          <Link className="rounded-lg bg-brand-600 px-3 py-2 text-sm text-white" to="/ai-test">Test AI</Link>
-          <Link className="rounded-lg px-3 py-2 text-sm text-slate-300 hover:bg-slate-900" to="/team">Team</Link>
-        </nav>
-      </aside>
-
-      <section className="flex-1 p-4 md:p-8">
-        <header>
-          <p className="text-sm text-slate-500">Realistic browser call simulation</p>
-          <h1 className="text-2xl font-bold text-slate-900">Test the AI call</h1>
-          <p className="mt-1 text-sm text-slate-600">Use a campaign, speak naturally, interrupt the AI, and review the persisted call outcome.</p>
-        </header>
+    <InternalLayout
+      active="ai-test"
+      eyebrow="Realistic browser call simulation"
+      title="Test the AI call"
+      description="Use a campaign, speak naturally, interrupt the AI, and review the persisted call outcome."
+    >
 
         <div className="mt-6 grid gap-6 xl:grid-cols-[360px_minmax(0,1fr)]">
           <div className="space-y-6">
@@ -710,16 +716,55 @@ export default function AiTestPage() {
               </span>
             </div>
 
-            <div className="mt-6 flex flex-1 flex-col items-center">
-              <div className={`grid h-28 w-28 place-items-center rounded-full border-8 ${isListening ? 'border-brand-200 bg-brand-100 animate-pulse' : isThinking ? 'border-amber-200 bg-amber-50' : 'border-slate-200 bg-slate-50'}`}>
-                <svg className={`h-12 w-12 ${isListening ? 'text-brand-600' : 'text-slate-500'}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M12 18.75a6 6 0 0 0 6-6v-1.5m-6 7.5a6 6 0 0 1-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 0 1-3-3V4.5a3 3 0 1 1 6 0v8.25a3 3 0 0 1-3 3Z" />
-                </svg>
+            <div className="mt-6 grid flex-1 gap-6 lg:grid-cols-[240px_minmax(0,1fr)]">
+              <div className="flex flex-col items-center rounded-xl border border-slate-200 bg-slate-50 p-5">
+                <div
+                  className={`ai-orb ${isListening ? 'is-listening' : isSpeaking ? 'is-speaking' : isThinking ? 'is-thinking' : 'is-idle'}`}
+                  aria-label={isListening ? 'AI is listening' : isSpeaking ? 'AI is speaking' : isThinking ? 'AI is thinking' : 'AI is ready'}
+                >
+                  <span className="ai-orb-ring ai-orb-ring-one" />
+                  <span className="ai-orb-ring ai-orb-ring-two" />
+                  <span className="ai-orb-core">
+                    <svg className="h-10 w-10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M12 18.75a6 6 0 0 0 6-6v-1.5m-6 7.5a6 6 0 0 1-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 0 1-3-3V4.5a3 3 0 1 1 6 0v8.25a3 3 0 0 1-3 3Z" />
+                    </svg>
+                  </span>
+                </div>
+                <p className="mt-4 text-center text-sm font-semibold text-slate-700">
+                  {isListening ? 'Listening' : isSpeaking ? 'Speaking' : isThinking ? 'Thinking' : 'Ready'}
+                </p>
+                {partialTranscript && (
+                  <p className="mt-3 text-center text-sm italic text-slate-500">Partial: {partialTranscript}</p>
+                )}
+                <div className="mt-6 flex w-full flex-col gap-3">
+                  {!isSessionActive ? (
+                    <button
+                      className="internal-primary-button w-full disabled:opacity-60"
+                      type="button"
+                      onClick={() => void startSession()}
+                      disabled={!customerId}
+                    >
+                      Start test call
+                    </button>
+                  ) : (
+                    <button className="w-full rounded-lg bg-red-600 px-5 py-3 text-sm font-semibold text-white" type="button" onClick={stopSession}>
+                      End test call
+                    </button>
+                  )}
+                  <button
+                    className="w-full rounded-lg border border-slate-300 bg-white px-5 py-3 text-sm font-semibold text-slate-700 disabled:opacity-60"
+                    type="button"
+                    onClick={resetSession}
+                    disabled={!messages.length && !outcome}
+                  >
+                    Reset
+                  </button>
+                </div>
               </div>
-              {partialTranscript && (
-                <p className="mt-4 max-w-xl text-center text-sm italic text-slate-500">Partial: {partialTranscript}</p>
-              )}
-              <div className="mt-6 max-h-72 w-full max-w-2xl space-y-3 overflow-y-auto">
+
+              <div className="flex min-h-[420px] flex-col rounded-xl border border-slate-200 bg-white p-5">
+                <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Call transcription</p>
+                <div className="mt-4 max-h-[420px] flex-1 space-y-3 overflow-y-auto">
                 {messages.map((message, index) => (
                   <div key={`${message.role}-${index}`} className={`rounded-lg p-4 text-sm ${message.role === 'user' ? 'ml-12 bg-slate-100' : 'mr-12 bg-brand-50'}`}>
                     <p className="text-xs font-semibold uppercase text-slate-500">{message.role === 'user' ? 'Customer' : 'AI'}</p>
@@ -737,35 +782,38 @@ export default function AiTestPage() {
                 </div>
               )}
               {error && <p role="alert" className="mt-4 text-sm text-red-700">{error}</p>}
-            </div>
-
-            <div className="mt-6 flex justify-center gap-3">
-              {!isSessionActive ? (
-                <button
-                  className="rounded-lg bg-brand-600 px-5 py-3 text-sm font-semibold text-white disabled:opacity-60"
-                  type="button"
-                  onClick={() => void startSession()}
-                  disabled={!customerId}
-                >
-                  Start test call
-                </button>
-              ) : (
-                <button className="rounded-lg bg-red-600 px-5 py-3 text-sm font-semibold text-white" type="button" onClick={stopSession}>
-                  End test call
-                </button>
-              )}
-              <button
-                className="rounded-lg border border-slate-300 px-5 py-3 text-sm font-semibold text-slate-700 disabled:opacity-60"
-                type="button"
-                onClick={resetSession}
-                disabled={!messages.length && !outcome}
-              >
-                Reset
-              </button>
+              </div>
             </div>
           </section>
         </div>
-      </section>
-    </main>
+
+        <section className="mt-6 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+          <h2 className="font-semibold text-slate-900">Test call history</h2>
+          <p className="mt-1 text-sm text-slate-500">Test calls stay here and are excluded from the production call history.</p>
+          {testCallsQuery.isLoading && <p className="mt-4 text-sm text-slate-500">Loading test calls...</p>}
+          {testCallsQuery.error && <p role="alert" className="mt-4 text-sm text-red-700">{testCallsQuery.error.message}</p>}
+          {!testCallsQuery.isLoading && testCallsQuery.data?.length === 0 && <p className="mt-4 text-sm text-slate-500">No test calls yet.</p>}
+          {testCallsQuery.data && testCallsQuery.data.length > 0 && (
+            <div className="mt-4 overflow-x-auto">
+              <table className="w-full min-w-[680px] text-left text-sm">
+                <thead className="border-b border-slate-200 text-xs uppercase text-slate-500">
+                  <tr><th className="px-3 py-3">Customer</th><th className="px-3 py-3">Campaign</th><th className="px-3 py-3">Status</th><th className="px-3 py-3">Outcome</th><th className="px-3 py-3">Date</th></tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {testCallsQuery.data.map((call) => (
+                    <tr key={call.id}>
+                      <td className="px-3 py-3"><p className="font-medium text-slate-900">{call.customer.customerName}</p><p className="text-xs text-slate-500">{call.customer.mobileNumber}</p></td>
+                      <td className="px-3 py-3">{call.campaign?.name ?? 'Default payment reminder'}</td>
+                      <td className="px-3 py-3">{call.status.replaceAll('_', ' ')}</td>
+                      <td className="px-3 py-3">{call.outcome?.replaceAll('_', ' ') ?? '—'}</td>
+                      <td className="px-3 py-3">{new Date(call.createdAt).toLocaleString()}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+    </InternalLayout>
   );
 }
