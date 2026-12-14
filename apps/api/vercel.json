@@ -1,12 +1,7 @@
 {
   "version": 2,
   "buildCommand": "npm run build",
-  "builds": [
-    {
-      "src": "api/index.ts",
-      "use": "@vercel/node"
-    }
-  ],
+  "framework": null,
   "routes": [
     {
       "src": "/api/(.*)",
