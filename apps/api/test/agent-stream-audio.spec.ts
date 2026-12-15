@@ -1,4 +1,5 @@
 import {
+  buildModelMessages,
   mulawToPcm,
   pcmToMulaw,
   PLIVO_AUDIO_CHUNK_BYTES,
@@ -91,5 +92,26 @@ describe('Plivo audio conversion', () => {
     expect(wav.readUInt32LE(40)).toBe(4);
     expect(wav.readInt16LE(44)).toBe(100);
     expect(wav.readInt16LE(46)).toBe(-100);
+  });
+});
+
+describe('live call model messages', () => {
+  it('sends prior conversation as real chat turns and the latest customer text separately', () => {
+    expect(buildModelMessages(
+      'system prompt',
+      [
+        { role: 'assistant', content: 'तुमचे 2000 रुपये बाकी आहेत.' },
+        { role: 'user', content: 'थोडा प्रॉब्लेम आहे.' },
+        { role: 'assistant', content: 'तुमचे 2000 रुपये बाकी आहेत.' },
+        { role: 'user', content: '15 जानेवारी.' },
+      ],
+      '15 जानेवारी.',
+    )).toEqual([
+      { role: 'system', content: 'system prompt' },
+      { role: 'assistant', content: 'तुमचे 2000 रुपये बाकी आहेत.' },
+      { role: 'user', content: 'थोडा प्रॉब्लेम आहे.' },
+      { role: 'assistant', content: 'तुमचे 2000 रुपये बाकी आहेत.' },
+      { role: 'user', content: '15 जानेवारी.' },
+    ]);
   });
 });

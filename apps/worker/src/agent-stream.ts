@@ -34,6 +34,19 @@ interface ChatMessage {
   content: string;
 }
 
+export function buildModelMessages(
+  systemPrompt: string,
+  conversationMessages: ReadonlyArray<{ role: 'user' | 'assistant'; content: string }>,
+  currentCustomerText: string,
+): ChatMessage[] {
+  const history = conversationMessages.slice(0, -1).slice(-12);
+  return [
+    { role: 'system', content: systemPrompt },
+    ...history,
+    { role: 'user', content: currentCustomerText || 'Begin the call now.' },
+  ];
+}
+
 const languageCodes: Record<string, 'hi-IN' | 'mr-IN' | 'en-IN' | 'gu-IN' | 'ta-IN' | 'te-IN' | 'kn-IN' | 'bn-IN'> = {
   Hindi: 'hi-IN',
   Marathi: 'mr-IN',
@@ -682,12 +695,10 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         intentHint?: StructuredAiResponse['intent'],
       ) => {
         const activityGeneration = speechActivityGeneration;
-        const history = conversationMessages.slice(-12);
         const prompt = buildSystemPrompt({
           businessName: context.businessName,
           customerData: customerData(context),
           knowledgeBase: context.script,
-          conversationHistory: history,
           currentDate: JSON.stringify({
             iso: new Date().toISOString(),
             timeZone,
@@ -695,10 +706,9 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           paymentExtensionLimit: extensionLimit,
           flowStage: currentStage,
         });
-        const modelResponse = await generateReply([
-          { role: 'system', content: prompt },
-          { role: 'user', content: customerText || 'Begin the call now.' },
-        ]);
+        const modelResponse = await generateReply(
+          buildModelMessages(prompt, conversationMessages, customerText),
+        );
         const fallbackStage = currentStage === 'WAITING_FOR_CUSTOMER'
           ? 'PAYMENT_REMINDER'
           : currentStage;

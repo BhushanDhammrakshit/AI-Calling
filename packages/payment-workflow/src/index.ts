@@ -46,7 +46,6 @@ export interface WorkflowContext {
   businessName: string;
   customerData: Record<string, unknown>;
   knowledgeBase: string;
-  conversationHistory: ReadonlyArray<{ role: 'system' | 'user' | 'assistant'; content: string }>;
   currentDate: string;
   paymentExtensionLimit: number;
   flowStage: ConversationStage;
@@ -336,7 +335,6 @@ export function buildSystemPrompt(context: WorkflowContext): string {
 - Business: ${JSON.stringify(context.businessName)}
 - Customer details: ${JSON.stringify(context.customerData)}
 - Knowledge base: ${JSON.stringify(context.knowledgeBase)}
-- Conversation history: ${JSON.stringify(context.conversationHistory)}
 - Current date and timezone: ${JSON.stringify(context.currentDate)}
 - Allowed payment extension: ${JSON.stringify(context.paymentExtensionLimit)}
 - Current conversation stage: ${JSON.stringify(context.flowStage)}
