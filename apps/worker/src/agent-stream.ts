@@ -89,7 +89,9 @@ function noResponseFarewell(language: string): string {
   return messages[language] ?? messages.English;
 }
 
-function pcmToMulaw(pcm: Buffer): Buffer {
+export const PLIVO_AUDIO_CHUNK_BYTES = 160;
+
+export function pcmToMulaw(pcm: Buffer): Buffer {
   const mulaw = Buffer.allocUnsafe(Math.floor(pcm.length / 2));
   for (let index = 0; index + 1 < pcm.length; index += 2) {
     let sample = pcm.readInt16LE(index);
@@ -108,7 +110,7 @@ function pcmToMulaw(pcm: Buffer): Buffer {
   return mulaw;
 }
 
-function mulawToPcm(mulaw: Buffer): Buffer {
+export function mulawToPcm(mulaw: Buffer): Buffer {
   const pcm = Buffer.allocUnsafe(mulaw.length * 2);
   for (let index = 0; index < mulaw.length; index += 1) {
     const value = ~mulaw[index] & 0xff;
@@ -125,8 +127,20 @@ function mulawToPcm(mulaw: Buffer): Buffer {
 async function createSpeech(text: string, language: string): Promise<Buffer> {
   const apiKey = process.env.SARVAM_API_KEY;
   if (!apiKey) throw new Error('SARVAM_API_KEY is not configured');
+  const model = process.env.SARVAM_TTS_MODEL ?? 'bulbul:v4-flash';
+  if (model !== 'bulbul:v4-flash' && model !== 'bulbul:v3') {
+    throw new Error('SARVAM_TTS_MODEL must be bulbul:v4-flash or bulbul:v3');
+  }
+  const speaker = process.env.SARVAM_TTS_SPEAKER
+    ?? (model === 'bulbul:v4-flash' ? 'shubh_enhi_ads' : 'shubh');
+  if (
+    (model === 'bulbul:v4-flash' && !speaker.includes('_'))
+    || (model === 'bulbul:v3' && speaker.includes('_'))
+  ) {
+    throw new Error('SARVAM_TTS_SPEAKER is incompatible with SARVAM_TTS_MODEL');
+  }
   const url = new URL('wss://api.sarvam.ai/text-to-speech/ws');
-  url.searchParams.set('model', process.env.SARVAM_TTS_MODEL ?? 'bulbul:v4-flash');
+  url.searchParams.set('model', model);
   url.searchParams.set('send_completion_event', 'true');
 
   return new Promise<Buffer>((resolve, reject) => {
@@ -169,7 +183,7 @@ async function createSpeech(text: string, language: string): Promise<Buffer> {
           type: 'config',
           data: {
             language_code: languageCodes[language] ?? 'hi-IN',
-            speaker: process.env.SARVAM_TTS_SPEAKER ?? 'shubh',
+            speaker,
             pace: 1,
             speech_sample_rate: 8000,
             output_audio_codec: 'linear16',
@@ -247,24 +261,25 @@ async function sendSpeech(
   text: string,
   context: AgentCallContext,
   plivo: WebSocket,
-  streamSid: string,
   generation: number,
   currentGeneration: () => number,
 ) {
   const mulaw = await createSpeech(text, context.language);
-  const chunkSize = 320;
+  const chunkSize = PLIVO_AUDIO_CHUNK_BYTES;
   for (let offset = 0; offset < mulaw.length; offset += chunkSize) {
     if (generation !== currentGeneration() || plivo.readyState !== WebSocket.OPEN) return;
     const chunk = mulaw.subarray(offset, Math.min(offset + chunkSize, mulaw.length));
-    plivo.send(JSON.stringify({
+    const payload = JSON.stringify({
       event: 'playAudio',
-      streamId: streamSid,
       media: {
         contentType: 'audio/x-mulaw',
         sampleRate: 8000,
         payload: chunk.toString('base64'),
       },
-    }));
+    });
+    await new Promise<void>((resolve, reject) => {
+      plivo.send(payload, (error) => error ? reject(error) : resolve());
+    });
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
 }
@@ -322,7 +337,7 @@ async function startSarvamSocket(context: AgentCallContext) {
     throw new Error('SARVAM_STT_MODEL must be saaras:v4 or saaras:v3-realtime');
   }
   const client = new SarvamAIClient({ apiSubscriptionKey: apiKey });
-  return client.speechToTextRealtimeStreaming.connect({
+  const socket = await client.speechToTextRealtimeStreaming.connect({
     language_code: languageCodes[context.language] ?? 'hi-IN',
     model,
     stream_type: 'fast',
@@ -331,6 +346,24 @@ async function startSarvamSocket(context: AgentCallContext) {
     mode: 'transcribe',
     'Api-Subscription-Key': apiKey,
   });
+  let timeout: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      socket.waitForOpen(),
+      new Promise<never>((_, reject) => {
+        timeout = setTimeout(
+          () => reject(new Error('Sarvam STT WebSocket connection timed out')),
+          10_000,
+        );
+      }),
+    ]);
+    return socket;
+  } catch (error) {
+    socket.close();
+    throw error;
+  } finally {
+    if (timeout) clearTimeout(timeout);
+  }
 }
 
 export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): WebSocketServer {
@@ -398,7 +431,19 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
       ) => {
         const outcomeType = outcomeOverride ?? toCallOutcome(response.call_status);
         await prisma.call.updateMany({
-          where: { id: callId, tenantId: context.tenantId },
+          where: {
+            id: callId,
+            tenantId: context.tenantId,
+            status: {
+              notIn: [
+                CallStatus.COMPLETED,
+                CallStatus.FAILED,
+                CallStatus.BUSY,
+                CallStatus.NO_ANSWER,
+                CallStatus.CANCELLED,
+              ],
+            },
+          },
           data: {
             conversationStage: stage,
             promisedPaymentDate: promisedPaymentDate ? new Date(`${promisedPaymentDate}T00:00:00.000Z`) : undefined,
@@ -422,7 +467,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
       const reply = (response: StructuredAiResponse, closeAfter = false): Promise<void> => {
         const queuedReply = replyQueue.then(async () => {
           conversationMessages.push({ role: 'assistant', content: response.speech_text });
-          await sendSpeech(response.speech_text, context, plivo, streamSid, generation, () => generation);
+          await sendSpeech(response.speech_text, context, plivo, generation, () => generation);
           if (closeAfter && !endRequested && plivo.readyState === WebSocket.OPEN) {
             endRequested = true;
             plivo.close(1000, 'Conversation completed');

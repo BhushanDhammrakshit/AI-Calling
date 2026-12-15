@@ -1,8 +1,10 @@
-import { BadRequestException, Body, Controller, Header, Post, Query, UnauthorizedException } from '@nestjs/common';
-import { createHmac, timingSafeEqual } from 'crypto';
+import { BadRequestException, Body, Controller, Header, Post, Query, Req, UnauthorizedException } from '@nestjs/common';
+import { createHmac } from 'crypto';
+import { Request } from 'express';
 import { PrismaService } from '../prisma/prisma.service';
 import { Public } from '../auth/public.decorator';
 import { CallStatus } from '../prisma-enums';
+import { verifyPlivoWebhook } from './plivo-signature';
 
 const providerStatuses: Record<string, CallStatus> = {
   queued: CallStatus.INITIATED,
@@ -16,18 +18,39 @@ const providerStatuses: Record<string, CallStatus> = {
   cancelled: CallStatus.CANCELLED,
 };
 
+const terminalStatuses: CallStatus[] = [
+  CallStatus.COMPLETED,
+  CallStatus.FAILED,
+  CallStatus.BUSY,
+  CallStatus.NO_ANSWER,
+  CallStatus.CANCELLED,
+];
+
+function allowedStatusTransitions(status: CallStatus): CallStatus[] {
+  if (status === CallStatus.INITIATED) return [CallStatus.QUEUED];
+  if (status === CallStatus.RINGING) return [CallStatus.QUEUED, CallStatus.INITIATED];
+  if (status === CallStatus.IN_PROGRESS) {
+    return [CallStatus.QUEUED, CallStatus.INITIATED, CallStatus.RINGING];
+  }
+  return terminalStatuses.includes(status)
+    ? [CallStatus.QUEUED, CallStatus.INITIATED, CallStatus.RINGING, CallStatus.IN_PROGRESS]
+    : [];
+}
+
 @Controller('providers/plivo')
 export class ProvidersController {
   constructor(private readonly prisma: PrismaService) {}
 
   @Public()
   @Post('answer')
-  @Header('Content-Type', 'application/xml')
+  @Header('Content-Type', 'text/xml')
   answer(
+    @Req() request: Request,
     @Query('callId') callId: string,
-    @Query('signature') signature: string,
+    @Body() body: Record<string, unknown>,
   ): string {
-    this.verifyCallback(callId, signature);
+    if (!callId) throw new BadRequestException('Answer webhook is missing a call ID');
+    this.verifyWebhook(request, body);
     const streamUrl = new URL(process.env.AGENTSTREAM_PUBLIC_URL ?? '');
     const streamSignature = createHmac('sha256', process.env.AGENTSTREAM_SECRET ?? '')
       .update(callId)
@@ -48,11 +71,11 @@ export class ProvidersController {
   @Public()
   @Post('callback')
   async callback(
+    @Req() request: Request,
     @Query('callId') callId: string,
-    @Query('signature') signature: string,
     @Body() body: Record<string, unknown>,
   ) {
-    this.verifyCallback(callId, signature);
+    this.verifyWebhook(request, body);
 
     const providerCallId = this.readValue(body, 'CallUUID', 'call_uuid');
     const rawStatus = this.readValue(body, 'CallStatus', 'status')?.toLowerCase();
@@ -61,7 +84,7 @@ export class ProvidersController {
       throw new BadRequestException('Callback is missing a call ID or supported status');
     }
 
-    const terminal = ['COMPLETED', 'FAILED', 'BUSY', 'NO_ANSWER', 'CANCELLED'].includes(status);
+    const terminal = terminalStatuses.includes(status);
     const answered = ['IN_PROGRESS', 'COMPLETED'].includes(status);
     const durationValue = this.readValue(body, 'BillDuration', 'Duration', 'duration');
     const duration = durationValue ? Number(durationValue) : undefined;
@@ -73,8 +96,12 @@ export class ProvidersController {
       throw new BadRequestException('No matching call found for provider callback');
     }
 
-    await this.prisma.call.update({
-      where: { id: call.id },
+    const updated = await this.prisma.call.updateMany({
+      where: {
+        id: call.id,
+        tenantId: call.tenantId,
+        status: { in: allowedStatusTransitions(status) },
+      },
       data: {
         providerCallId,
         status,
@@ -103,7 +130,7 @@ export class ProvidersController {
       },
     });
 
-    if (terminal && call.campaignId) {
+    if (updated.count > 0 && terminal && call.campaignId) {
       const unfinishedCalls = await this.prisma.call.count({
         where: {
           campaignId: call.campaignId,
@@ -130,12 +157,9 @@ export class ProvidersController {
     return undefined;
   }
 
-  private verifyCallback(callId: string, signature: string): void {
-    const secret = process.env.PLIVO_CALLBACK_SECRET;
-    if (!secret) throw new UnauthorizedException('Provider callbacks are not configured');
-    const expected = createHmac('sha256', secret).update(callId ?? '').digest();
-    const received = Buffer.from(signature ?? '', 'hex');
-    if (expected.length !== received.length || !timingSafeEqual(expected, received)) {
+  private verifyWebhook(request: Request, body: Record<string, unknown>): void {
+    const authToken = process.env.PLIVO_AUTH_TOKEN;
+    if (!authToken || !verifyPlivoWebhook(request, 'POST', body, authToken)) {
       throw new UnauthorizedException('Invalid provider callback signature');
     }
   }

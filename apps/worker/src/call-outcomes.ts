@@ -153,7 +153,7 @@ export async function finalizeCallOutcome(
     where: { id: input.callId, tenantId: input.tenantId },
     include: { customer: true },
   });
-  if (!call || (call.outcomeProcessedAt && !input.workflowOutcome)) return;
+  if (!call || call.outcomeProcessedAt) return;
 
   const transcript = input.messages
     .map((message) => `${message.role === 'user' ? 'Customer' : 'AI'}: ${message.content}`)
@@ -174,14 +174,12 @@ export async function finalizeCallOutcome(
   const processedAt = new Date();
 
   await prisma.$transaction(async (tx) => {
-    const current = await tx.call.findFirst({
-      where: { id: input.callId, tenantId: input.tenantId },
-      select: { outcomeProcessedAt: true },
-    });
-    if (!current || (current.outcomeProcessedAt && !input.workflowOutcome)) return;
-
-    await tx.call.updateMany({
-      where: { id: input.callId, tenantId: input.tenantId },
+    const claimed = await tx.call.updateMany({
+      where: {
+        id: input.callId,
+        tenantId: input.tenantId,
+        outcomeProcessedAt: null,
+      },
       data: {
         transcript,
         summary: analysis.summary,
@@ -195,11 +193,28 @@ export async function finalizeCallOutcome(
         followUpReason: input.workflowOutcome?.followUpReason,
         outcomeAt,
         outcomeProcessedAt: processedAt,
-        ...(analysis.outcomeType === CallOutcome.PROVIDER_FAILED
-          ? {}
-          : { status: CallStatus.COMPLETED }),
       },
     });
+    if (claimed.count === 0) return;
+
+    if (analysis.outcomeType !== CallOutcome.PROVIDER_FAILED) {
+      await tx.call.updateMany({
+        where: {
+          id: input.callId,
+          tenantId: input.tenantId,
+          status: {
+            notIn: [
+              CallStatus.COMPLETED,
+              CallStatus.FAILED,
+              CallStatus.BUSY,
+              CallStatus.NO_ANSWER,
+              CallStatus.CANCELLED,
+            ],
+          },
+        },
+        data: { status: CallStatus.COMPLETED },
+      });
+    }
 
     if (
       (analysis.outcomeType === CallOutcome.PROMISE_TO_PAY ||

@@ -1,0 +1,70 @@
+function requireEnv(name: string): string {
+  const value = process.env[name]?.trim();
+  if (!value) throw new Error(`${name} is not configured`);
+  return value;
+}
+
+function validateUrl(name: string, protocol: 'https:' | 'wss:'): void {
+  const value = requireEnv(name);
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error(`${name} must be a valid URL`);
+  }
+  if (url.protocol !== protocol) {
+    throw new Error(`${name} must use ${protocol}`);
+  }
+}
+
+function validateTtsConfig(): void {
+  const model = process.env.SARVAM_TTS_MODEL ?? 'bulbul:v4-flash';
+  if (model !== 'bulbul:v4-flash' && model !== 'bulbul:v3') {
+    throw new Error('SARVAM_TTS_MODEL must be bulbul:v4-flash or bulbul:v3');
+  }
+  const speaker = process.env.SARVAM_TTS_SPEAKER
+    ?? (model === 'bulbul:v4-flash' ? 'shubh_enhi_ads' : 'shubh');
+  if (
+    (model === 'bulbul:v4-flash' && !speaker.includes('_'))
+    || (model === 'bulbul:v3' && speaker.includes('_'))
+  ) {
+    throw new Error('SARVAM_TTS_SPEAKER is incompatible with SARVAM_TTS_MODEL');
+  }
+}
+
+export function validateApiEnvironment(): void {
+  for (const name of [
+    'PLIVO_AUTH_ID',
+    'PLIVO_AUTH_TOKEN',
+    'PLIVO_CALLER_ID',
+    'API_PUBLIC_URL',
+    'AGENTSTREAM_PUBLIC_URL',
+    'AGENTSTREAM_SECRET',
+    'SARVAM_API_KEY',
+  ]) {
+    requireEnv(name);
+  }
+  validateUrl('API_PUBLIC_URL', 'https:');
+  validateUrl('AGENTSTREAM_PUBLIC_URL', 'wss:');
+  if ((process.env.AGENTSTREAM_SECRET?.length ?? 0) < 32) {
+    throw new Error('AGENTSTREAM_SECRET must contain at least 32 characters');
+  }
+  const sttModel = process.env.SARVAM_STT_MODEL ?? 'saaras:v4';
+  if (sttModel !== 'saaras:v4' && sttModel !== 'saaras:v3-realtime') {
+    throw new Error('SARVAM_STT_MODEL must be saaras:v4 or saaras:v3-realtime');
+  }
+  validateTtsConfig();
+  const silenceTimeout = Number(process.env.CALL_SILENCE_TIMEOUT_MS ?? 8000);
+  if (!Number.isFinite(silenceTimeout) || silenceTimeout < 5000 || silenceTimeout > 10_000) {
+    throw new Error('CALL_SILENCE_TIMEOUT_MS must be between 5000 and 10000');
+  }
+  const extensionLimit = Number(process.env.PAYMENT_EXTENSION_LIMIT_DAYS ?? 30);
+  if (!Number.isFinite(extensionLimit) || extensionLimit < 0) {
+    throw new Error('PAYMENT_EXTENSION_LIMIT_DAYS must be a non-negative number');
+  }
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: process.env.BUSINESS_TIME_ZONE ?? 'Asia/Kolkata' });
+  } catch {
+    throw new Error('BUSINESS_TIME_ZONE is invalid');
+  }
+}

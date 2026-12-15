@@ -168,7 +168,6 @@ export class CampaignsService implements OnModuleDestroy {
       'AGENTSTREAM_PUBLIC_URL',
       'AGENTSTREAM_SECRET',
       'SARVAM_API_KEY',
-      'PLIVO_CALLBACK_SECRET',
       'API_PUBLIC_URL',
     ];
     const missing = required.filter((key) => !process.env[key]);
@@ -180,9 +179,6 @@ export class CampaignsService implements OnModuleDestroy {
     }
     if ((process.env.AGENTSTREAM_SECRET?.length ?? 0) < 32) {
       throw new ServiceUnavailableException('AGENTSTREAM_SECRET must contain at least 32 characters');
-    }
-    if ((process.env.PLIVO_CALLBACK_SECRET?.length ?? 0) < 32) {
-      throw new ServiceUnavailableException('PLIVO_CALLBACK_SECRET must contain at least 32 characters');
     }
     if (!process.env.API_PUBLIC_URL?.startsWith('https://')) {
       throw new ServiceUnavailableException('API_PUBLIC_URL must be a public https:// URL');

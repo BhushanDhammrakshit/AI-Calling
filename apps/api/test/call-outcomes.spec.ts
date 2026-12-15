@@ -68,7 +68,7 @@ describe('finalizeCallOutcome', () => {
     });
 
     expect(tx.call.updateMany).toHaveBeenCalledWith({
-      where: { id: 'call-1', tenantId: 'tenant-1' },
+      where: { id: 'call-1', tenantId: 'tenant-1', outcomeProcessedAt: null },
       data: expect.objectContaining({
         outcomeType: CallOutcome.PROMISE_TO_PAY,
         transcript: expect.stringContaining('I can pay 5000'),
@@ -160,7 +160,7 @@ describe('finalizeCallOutcome', () => {
     });
 
     expect(tx.call.updateMany).toHaveBeenCalledWith({
-      where: { id: 'call-1', tenantId: 'tenant-1' },
+      where: { id: 'call-1', tenantId: 'tenant-1', outcomeProcessedAt: null },
       data: expect.objectContaining({
         outcomeType: CallOutcome.CALL_DISCONNECTED,
         conversationStage: 'PAYMENT_REMINDER',
@@ -219,7 +219,7 @@ describe('finalizeCallOutcome', () => {
     });
 
     expect(tx.call.updateMany).toHaveBeenCalledWith({
-      where: { id: 'call-1', tenantId: 'tenant-1' },
+      where: { id: 'call-1', tenantId: 'tenant-1', outcomeProcessedAt: null },
       data: expect.objectContaining({
         outcomeType: CallOutcome.NO_RESPONSE,
         conversationStage: 'COMPLETED',

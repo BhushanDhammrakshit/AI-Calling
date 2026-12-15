@@ -51,11 +51,7 @@ function makeAgentStreamUrl(callId: string): string {
 
 function makeProviderCallbackUrl(path: string, callId: string): string {
   const callbackUrl = new URL(path, requiredEnv('API_PUBLIC_URL'));
-  const signature = createHmac('sha256', requiredEnv('PLIVO_CALLBACK_SECRET'))
-    .update(callId)
-    .digest('hex');
   callbackUrl.searchParams.set('callId', callId);
-  callbackUrl.searchParams.set('signature', signature);
   return callbackUrl.toString();
 }
 
