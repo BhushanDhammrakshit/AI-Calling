@@ -90,6 +90,9 @@ function noResponseFarewell(language: string): string {
 }
 
 export const PLIVO_AUDIO_CHUNK_BYTES = 160;
+export const PLIVO_SAMPLE_RATE = 8000;
+export const SARVAM_STT_SAMPLE_RATE = 16000;
+export const SARVAM_TTS_SAMPLE_RATE = 24000;
 
 export function pcmToMulaw(pcm: Buffer): Buffer {
   const mulaw = Buffer.allocUnsafe(Math.floor(pcm.length / 2));
@@ -122,6 +125,109 @@ export function mulawToPcm(mulaw: Buffer): Buffer {
     pcm.writeInt16LE(sample, index * 2);
   }
   return pcm;
+}
+
+export function resamplePcm16(
+  pcm: Buffer,
+  inputSampleRate: number,
+  outputSampleRate: number,
+): Buffer {
+  if (pcm.length % 2 !== 0) {
+    throw new Error('PCM16 audio length must be even');
+  }
+  if (!Number.isInteger(inputSampleRate) || inputSampleRate <= 0) {
+    throw new Error('Input sample rate must be a positive integer');
+  }
+  if (!Number.isInteger(outputSampleRate) || outputSampleRate <= 0) {
+    throw new Error('Output sample rate must be a positive integer');
+  }
+  if (inputSampleRate === outputSampleRate) return Buffer.from(pcm);
+
+  const inputSamples = pcm.length / 2;
+  if (!inputSamples) return Buffer.alloc(0);
+  const outputSamples = Math.max(
+    1,
+    Math.round(inputSamples * outputSampleRate / inputSampleRate),
+  );
+  const output = Buffer.allocUnsafe(outputSamples * 2);
+
+  for (let outputIndex = 0; outputIndex < outputSamples; outputIndex += 1) {
+    const sourcePosition = outputIndex * inputSampleRate / outputSampleRate;
+    const lowerIndex = Math.floor(sourcePosition);
+    const upperIndex = Math.min(lowerIndex + 1, inputSamples - 1);
+    const fraction = sourcePosition - lowerIndex;
+    const lower = pcm.readInt16LE(lowerIndex * 2);
+    const upper = pcm.readInt16LE(upperIndex * 2);
+    const interpolated = lower + (upper - lower) * fraction;
+    output.writeInt16LE(
+      Math.max(-32768, Math.min(32767, Math.round(interpolated))),
+      outputIndex * 2,
+    );
+  }
+  return output;
+}
+
+function readWavPcm16(audio: Buffer): { pcm: Buffer; sampleRate: number } | null {
+  if (
+    audio.length < 12
+    || audio.toString('ascii', 0, 4) !== 'RIFF'
+    || audio.toString('ascii', 8, 12) !== 'WAVE'
+  ) {
+    return null;
+  }
+
+  let format:
+    | { audioFormat: number; channels: number; sampleRate: number; bitsPerSample: number }
+    | undefined;
+  let data: Buffer | undefined;
+  let offset = 12;
+  while (offset + 8 <= audio.length) {
+    const chunkId = audio.toString('ascii', offset, offset + 4);
+    const chunkSize = audio.readUInt32LE(offset + 4);
+    const chunkStart = offset + 8;
+    const chunkEnd = chunkStart + chunkSize;
+    if (chunkEnd > audio.length) {
+      throw new Error('Sarvam TTS returned a truncated WAV file');
+    }
+
+    if (chunkId === 'fmt ' && chunkSize >= 16) {
+      format = {
+        audioFormat: audio.readUInt16LE(chunkStart),
+        channels: audio.readUInt16LE(chunkStart + 2),
+        sampleRate: audio.readUInt32LE(chunkStart + 4),
+        bitsPerSample: audio.readUInt16LE(chunkStart + 14),
+      };
+    } else if (chunkId === 'data' && !data) {
+      data = audio.subarray(chunkStart, chunkEnd);
+    }
+    offset = chunkEnd + (chunkSize % 2);
+  }
+
+  if (!format || !data) {
+    throw new Error('Sarvam TTS returned an invalid WAV file');
+  }
+  if (
+    format.audioFormat !== 1
+    || format.channels !== 1
+    || format.bitsPerSample !== 16
+    || format.sampleRate <= 0
+  ) {
+    throw new Error('Sarvam TTS WAV audio must be mono PCM16');
+  }
+  if (data.length % 2 !== 0) {
+    throw new Error('Sarvam TTS WAV audio has an invalid PCM16 length');
+  }
+  return { pcm: data, sampleRate: format.sampleRate };
+}
+
+export function prepareTtsPcm16(
+  audio: Buffer,
+  fallbackSampleRate: number,
+): Buffer {
+  const wav = readWavPcm16(audio);
+  const pcm = wav?.pcm ?? audio;
+  const sampleRate = wav?.sampleRate ?? fallbackSampleRate;
+  return resamplePcm16(pcm, sampleRate, PLIVO_SAMPLE_RATE);
 }
 
 async function createSpeech(text: string, language: string): Promise<Buffer> {
@@ -173,7 +279,12 @@ async function createSpeech(text: string, language: string): Promise<Buffer> {
         reject(new Error('Sarvam TTS WebSocket response did not include audio'));
         return;
       }
-      resolve(pcmToMulaw(Buffer.concat(chunks)));
+      try {
+        const pcm = prepareTtsPcm16(Buffer.concat(chunks), SARVAM_TTS_SAMPLE_RATE);
+        resolve(pcmToMulaw(pcm));
+      } catch (error) {
+        reject(error instanceof Error ? error : new Error('Sarvam TTS audio conversion failed'));
+      }
     };
     const fail = (error: Error) => finish(error);
 
@@ -185,7 +296,7 @@ async function createSpeech(text: string, language: string): Promise<Buffer> {
             language_code: languageCodes[language] ?? 'hi-IN',
             speaker,
             pace: 1,
-            speech_sample_rate: 8000,
+            speech_sample_rate: SARVAM_TTS_SAMPLE_RATE,
             output_audio_codec: 'linear16',
           },
         }));
@@ -273,7 +384,7 @@ async function sendSpeech(
       event: 'playAudio',
       media: {
         contentType: 'audio/x-mulaw',
-        sampleRate: 8000,
+        sampleRate: PLIVO_SAMPLE_RATE,
         payload: chunk.toString('base64'),
       },
     });
@@ -342,7 +453,7 @@ async function startSarvamSocket(context: AgentCallContext) {
     model,
     stream_type: 'fast',
     encoding: 'linear16',
-    sample_rate: '8000',
+    sample_rate: String(SARVAM_STT_SAMPLE_RATE),
     mode: 'transcribe',
     'Api-Subscription-Key': apiKey,
   });
@@ -367,8 +478,13 @@ async function startSarvamSocket(context: AgentCallContext) {
 }
 
 export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): WebSocketServer {
-  const port = Number(process.env.AGENTSTREAM_PORT ?? 3002);
-  const server = new WebSocketServer({ port, path: '/agent', maxPayload: 1024 * 1024 });
+  const port = Number(process.env.PORT ?? process.env.AGENTSTREAM_PORT ?? 3002);
+  const server = new WebSocketServer({
+    port,
+    host: '0.0.0.0',
+    path: '/agent',
+    maxPayload: 1024 * 1024,
+  });
 
   server.on('connection', (plivo, request) => {
     const requestUrl = new URL(request.url ?? '/', `http://${request.headers.host ?? 'localhost'}`);
@@ -728,12 +844,22 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         } else if (event.event === 'media' && event.media?.payload) {
           if (sarvam.readyState === WebSocket.OPEN) {
             const mulaw = Buffer.from(event.media.payload, 'base64');
+            const pcm8k = mulawToPcm(mulaw);
             sarvam.sendRealtimeAudioInput({
               event: 'audio_input',
-              audio: mulawToPcm(mulaw).toString('base64'),
+              audio: resamplePcm16(
+                pcm8k,
+                PLIVO_SAMPLE_RATE,
+                SARVAM_STT_SAMPLE_RATE,
+              ).toString('base64'),
             });
           } else if (audioQueue.length < 20) {
-            audioQueue.push(mulawToPcm(Buffer.from(event.media.payload, 'base64')).toString('base64'));
+            const pcm8k = mulawToPcm(Buffer.from(event.media.payload, 'base64'));
+            audioQueue.push(resamplePcm16(
+              pcm8k,
+              PLIVO_SAMPLE_RATE,
+              SARVAM_STT_SAMPLE_RATE,
+            ).toString('base64'));
           } else {
             console.error(JSON.stringify({ event: 'sarvam_audio_queue_full', callId }));
             plivo.close(1013, 'Speech recognition is overloaded');

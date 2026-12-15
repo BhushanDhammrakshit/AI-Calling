@@ -34,9 +34,9 @@ export function validateWorkerEnvironment(): void {
   if ((process.env.AGENTSTREAM_SECRET?.length ?? 0) < 32) {
     throw new Error('AGENTSTREAM_SECRET must contain at least 32 characters');
   }
-  const port = Number(process.env.AGENTSTREAM_PORT ?? 3002);
+  const port = Number(process.env.PORT ?? process.env.AGENTSTREAM_PORT ?? 3002);
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
-    throw new Error('AGENTSTREAM_PORT must be an integer between 1 and 65535');
+    throw new Error('PORT or AGENTSTREAM_PORT must be an integer between 1 and 65535');
   }
   const sttModel = process.env.SARVAM_STT_MODEL ?? 'saaras:v4';
   if (sttModel !== 'saaras:v4' && sttModel !== 'saaras:v3-realtime') {
