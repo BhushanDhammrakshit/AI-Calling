@@ -260,7 +260,11 @@ export function pcm16ToWav(pcm: Buffer, sampleRate: number): Buffer {
   return wav;
 }
 
-async function createSpeech(text: string, language: string): Promise<Buffer> {
+async function createSpeech(
+  text: string,
+  language: string,
+  onAudio: (audio: Buffer, final: boolean) => Promise<void>,
+): Promise<void> {
   const apiKey = process.env.SARVAM_API_KEY;
   if (!apiKey) throw new Error('SARVAM_API_KEY is not configured');
   const model = process.env.SARVAM_TTS_MODEL ?? 'bulbul:v4-flash';
@@ -279,11 +283,13 @@ async function createSpeech(text: string, language: string): Promise<Buffer> {
   url.searchParams.set('model', model);
   url.searchParams.set('send_completion_event', 'true');
 
-  return new Promise<Buffer>((resolve, reject) => {
+  return new Promise<void>((resolve, reject) => {
     const socket = new WebSocket(url, {
       headers: { 'Api-Subscription-Key': apiKey },
     });
-    const chunks: Buffer[] = [];
+    let pendingPcm = Buffer.alloc(0);
+    let audioProcessing = Promise.resolve();
+    let hasAudio = false;
     let settled = false;
     const timeout = setTimeout(() => {
       fail(new Error('Sarvam TTS WebSocket timed out'));
@@ -305,16 +311,7 @@ async function createSpeech(text: string, language: string): Promise<Buffer> {
         reject(error);
         return;
       }
-      if (!chunks.length) {
-        reject(new Error('Sarvam TTS WebSocket response did not include audio'));
-        return;
-      }
-      try {
-        const pcm = prepareTtsPcm16(Buffer.concat(chunks), SARVAM_TTS_SAMPLE_RATE);
-        resolve(pcmToMulaw(pcm));
-      } catch (error) {
-        reject(error instanceof Error ? error : new Error('Sarvam TTS audio conversion failed'));
-      }
+      resolve();
     };
     const fail = (error: Error) => finish(error);
 
@@ -350,9 +347,36 @@ async function createSpeech(text: string, language: string): Promise<Buffer> {
       }
 
       if (event.type === 'audio' && event.data?.audio) {
-        chunks.push(Buffer.from(event.data.audio, 'base64'));
+        const chunk = Buffer.from(event.data.audio, 'base64');
+        hasAudio = true;
+        pendingPcm = Buffer.concat([pendingPcm, chunk]);
+        const completeLength = pendingPcm.length - (pendingPcm.length % 2);
+        if (!completeLength) return;
+        const pcm = pendingPcm.subarray(0, completeLength);
+        pendingPcm = pendingPcm.subarray(completeLength);
+        try {
+          const mulaw = pcmToMulaw(prepareTtsPcm16(pcm, SARVAM_TTS_SAMPLE_RATE));
+          if (mulaw.length) {
+            audioProcessing = audioProcessing.then(() => onAudio(mulaw, false));
+          }
+        } catch (error) {
+          fail(error instanceof Error ? error : new Error('Sarvam TTS audio conversion failed'));
+        }
       } else if (event.type === 'event' && event.data?.event_type === 'final') {
-        finish();
+        if (!hasAudio) {
+          fail(new Error('Sarvam TTS WebSocket response did not include audio'));
+          return;
+        }
+        if (pendingPcm.length) {
+          fail(new Error('Sarvam TTS returned an incomplete PCM16 audio chunk'));
+          return;
+        }
+        void audioProcessing
+          .then(() => onAudio(Buffer.alloc(0), true))
+          .then(() => finish())
+          .catch((error: unknown) => {
+            fail(error instanceof Error ? error : new Error('Sarvam TTS audio streaming failed'));
+          });
       } else if (event.type === 'error') {
         fail(new Error(event.data?.message ?? 'Sarvam TTS WebSocket returned an error'));
       }
@@ -405,11 +429,9 @@ async function sendSpeech(
   generation: number,
   currentGeneration: () => number,
 ) {
-  const mulaw = await createSpeech(text, context.language);
-  const chunkSize = PLIVO_AUDIO_CHUNK_BYTES;
-  for (let offset = 0; offset < mulaw.length; offset += chunkSize) {
+  let pendingMulaw = Buffer.alloc(0);
+  const sendChunk = async (chunk: Buffer) => {
     if (generation !== currentGeneration() || plivo.readyState !== WebSocket.OPEN) return;
-    const chunk = mulaw.subarray(offset, Math.min(offset + chunkSize, mulaw.length));
     const payload = JSON.stringify({
       event: 'playAudio',
       media: {
@@ -422,7 +444,20 @@ async function sendSpeech(
       plivo.send(payload, (error) => error ? reject(error) : resolve());
     });
     await new Promise((resolve) => setTimeout(resolve, 20));
-  }
+  };
+
+  await createSpeech(text, context.language, async (audio, final) => {
+    pendingMulaw = Buffer.concat([pendingMulaw, audio]);
+    while (pendingMulaw.length >= PLIVO_AUDIO_CHUNK_BYTES) {
+      const chunk = pendingMulaw.subarray(0, PLIVO_AUDIO_CHUNK_BYTES);
+      pendingMulaw = pendingMulaw.subarray(PLIVO_AUDIO_CHUNK_BYTES);
+      await sendChunk(chunk);
+    }
+    if (final && pendingMulaw.length) {
+      await sendChunk(pendingMulaw);
+      pendingMulaw = Buffer.alloc(0);
+    }
+  });
 }
 
 function customerData(context: AgentCallContext): Record<string, unknown> {
@@ -484,6 +519,8 @@ async function startSarvamSocket(context: AgentCallContext) {
     input_audio_codec: 'wav',
     sample_rate: String(SARVAM_STT_SAMPLE_RATE),
     'Api-Subscription-Key': apiKey,
+    high_vad_sensitivity: 'false',
+    vad_signals: 'true',
     reconnectAttempts: 0,
   });
   let timeout: NodeJS.Timeout | undefined;
@@ -537,6 +574,13 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
       let hasStarted = false;
       let hasGreeted = false;
       let replyQueue = Promise.resolve();
+      let aiSpeaking = false;
+      let aiSpeakingStartedAt = 0;
+      let vadSpeechSeen = false;
+      let vadSpeechStartedAt = 0;
+      let vadSpeechEndedAt = 0;
+      let pendingCustomerSpeech: Array<{ text: string; durationMs: number }> = [];
+      let processPendingCustomerSpeech = () => {};
       const conversationMessages: Array<{ role: 'user' | 'assistant'; content: string }> = [];
       let finalizePromise: Promise<void> | null = null;
       const audioQueue: string[] = [];
@@ -612,7 +656,14 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
       const reply = (response: StructuredAiResponse, closeAfter = false): Promise<void> => {
         const queuedReply = replyQueue.then(async () => {
           conversationMessages.push({ role: 'assistant', content: response.speech_text });
-          await sendSpeech(response.speech_text, context, plivo, generation, () => generation);
+          aiSpeaking = true;
+          aiSpeakingStartedAt = Date.now();
+          try {
+            await sendSpeech(response.speech_text, context, plivo, generation, () => generation);
+          } finally {
+            aiSpeaking = false;
+            processPendingCustomerSpeech();
+          }
           if (closeAfter && !endRequested && plivo.readyState === WebSocket.OPEN) {
             endRequested = true;
             plivo.close(1000, 'Conversation completed');
@@ -721,6 +772,12 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         }
       };
 
+      const resetVadSpeech = () => {
+        vadSpeechSeen = false;
+        vadSpeechStartedAt = 0;
+        vadSpeechEndedAt = 0;
+      };
+
       const handleTranscript = (text: string) => {
         const normalizedText = text.trim().replace(/\s+/g, ' ').toLowerCase();
         const now = Date.now();
@@ -729,8 +786,26 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           currentStage === 'COMPLETED' ||
           (normalizedText === lastProcessedTranscript && now - lastProcessedTranscriptAt < 1500)
         ) {
+          resetVadSpeech();
           return;
         }
+        const vadSpeechDurationMs = vadSpeechEndedAt - vadSpeechStartedAt;
+        const nowForBargeIn = Date.now();
+        if (
+          !vadSpeechSeen
+          || vadSpeechDurationMs < 350
+          || (aiSpeaking && nowForBargeIn - aiSpeakingStartedAt < 700)
+        ) {
+          if (aiSpeaking && vadSpeechDurationMs >= 350) {
+            pendingCustomerSpeech.push({
+              text: text.slice(0, 1000),
+              durationMs: vadSpeechDurationMs,
+            });
+          }
+          resetVadSpeech();
+          return;
+        }
+        resetVadSpeech();
         speechActivityGeneration += 1;
         silenceTimerGeneration += 1;
         clearSilenceTimer();
@@ -768,6 +843,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
             next_action: 'end_call',
             requires_followup: false,
           };
+
           currentStage = 'COMPLETED';
           void persistWorkflow(currentStage, response, true).then(() => reply(response, true));
           return;
@@ -781,6 +857,17 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           console.error(JSON.stringify({ event: 'voice_reply_failed', callId, message: error instanceof Error ? error.message : 'unknown error' }));
           plivo.close(1011, 'Voice response failed');
         });
+      };
+
+      processPendingCustomerSpeech = () => {
+        const pending = pendingCustomerSpeech.splice(0);
+        for (const item of pending) {
+          const endedAt = Date.now();
+          vadSpeechSeen = true;
+          vadSpeechStartedAt = endedAt - item.durationMs;
+          vadSpeechEndedAt = endedAt;
+          handleTranscript(item.text);
+        }
       };
 
       const greetWhenReady = () => {
@@ -835,6 +922,22 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
       sarvam.on('message', (event) => {
         const data = event.data;
         if (
+          event.type === 'events'
+          && data
+          && 'signal_type' in data
+          && data.signal_type === 'START_SPEECH'
+        ) {
+          vadSpeechSeen = true;
+          vadSpeechStartedAt = Date.now();
+          vadSpeechEndedAt = 0;
+        } else if (
+          event.type === 'events'
+          && data
+          && 'signal_type' in data
+          && data.signal_type === 'END_SPEECH'
+        ) {
+          vadSpeechEndedAt = Date.now();
+        } else if (
           event.type === 'data'
           && data
           && 'transcript' in data
