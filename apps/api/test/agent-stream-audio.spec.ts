@@ -3,6 +3,7 @@ import {
   pcmToMulaw,
   PLIVO_AUDIO_CHUNK_BYTES,
   prepareTtsPcm16,
+  pcm16ToWav,
   resamplePcm16,
 } from '../../worker/src/agent-stream';
 
@@ -74,5 +75,21 @@ describe('Plivo audio conversion', () => {
     expect(pcm8k.readInt16LE(2)).toBe(3);
     expect(pcm8k.readInt16LE(12)).toBe(18);
     expect(pcm8k.readInt16LE(14)).toBe(21);
+  });
+
+  it('wraps 16 kHz PCM16 in a WAV header', () => {
+    const pcm = Buffer.alloc(4);
+    pcm.writeInt16LE(100, 0);
+    pcm.writeInt16LE(-100, 2);
+
+    const wav = pcm16ToWav(pcm, 16000);
+
+    expect(wav).toHaveLength(48);
+    expect(wav.toString('ascii', 0, 4)).toBe('RIFF');
+    expect(wav.toString('ascii', 8, 12)).toBe('WAVE');
+    expect(wav.readUInt32LE(24)).toBe(16000);
+    expect(wav.readUInt32LE(40)).toBe(4);
+    expect(wav.readInt16LE(44)).toBe(100);
+    expect(wav.readInt16LE(46)).toBe(-100);
   });
 });

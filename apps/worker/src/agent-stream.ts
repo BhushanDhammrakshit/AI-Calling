@@ -230,6 +230,36 @@ export function prepareTtsPcm16(
   return resamplePcm16(pcm, sampleRate, PLIVO_SAMPLE_RATE);
 }
 
+export function pcm16ToWav(pcm: Buffer, sampleRate: number): Buffer {
+  if (pcm.length % 2 !== 0) {
+    throw new Error('PCM16 audio length must be even');
+  }
+  if (!Number.isInteger(sampleRate) || sampleRate <= 0) {
+    throw new Error('Sample rate must be a positive integer');
+  }
+
+  const channels = 1;
+  const bitsPerSample = 16;
+  const bytesPerSample = bitsPerSample / 8;
+  const blockAlign = channels * bytesPerSample;
+  const wav = Buffer.alloc(44 + pcm.length);
+  wav.write('RIFF', 0, 'ascii');
+  wav.writeUInt32LE(36 + pcm.length, 4);
+  wav.write('WAVE', 8, 'ascii');
+  wav.write('fmt ', 12, 'ascii');
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(channels, 22);
+  wav.writeUInt32LE(sampleRate, 24);
+  wav.writeUInt32LE(sampleRate * blockAlign, 28);
+  wav.writeUInt16LE(blockAlign, 32);
+  wav.writeUInt16LE(bitsPerSample, 34);
+  wav.write('data', 36, 'ascii');
+  wav.writeUInt32LE(pcm.length, 40);
+  pcm.copy(wav, 44);
+  return wav;
+}
+
 async function createSpeech(text: string, language: string): Promise<Buffer> {
   const apiKey = process.env.SARVAM_API_KEY;
   if (!apiKey) throw new Error('SARVAM_API_KEY is not configured');
@@ -444,18 +474,17 @@ async function startSarvamSocket(context: AgentCallContext) {
   const apiKey = process.env.SARVAM_API_KEY;
   if (!apiKey) throw new Error('SARVAM_API_KEY is not configured');
   const model = process.env.SARVAM_STT_MODEL ?? 'saaras:v4';
-  if (model !== 'saaras:v4' && model !== 'saaras:v3-realtime') {
-    throw new Error('SARVAM_STT_MODEL must be saaras:v4 or saaras:v3-realtime');
+  if (model !== 'saaras:v4' && model !== 'saaras:v3') {
+    throw new Error('SARVAM_STT_MODEL must be saaras:v4 or saaras:v3');
   }
   const client = new SarvamAIClient({ apiSubscriptionKey: apiKey });
-  const socket = await client.speechToTextRealtimeStreaming.connect({
-    language_code: languageCodes[context.language] ?? 'hi-IN',
+  const socket = await client.speechToTextStreaming.connect({
+    'language-code': languageCodes[context.language] ?? 'hi-IN',
     model,
-    stream_type: 'fast',
-    encoding: 'linear16',
+    input_audio_codec: 'wav',
     sample_rate: String(SARVAM_STT_SAMPLE_RATE),
-    mode: 'transcribe',
     'Api-Subscription-Key': apiKey,
+    reconnectAttempts: 0,
   });
   let timeout: NodeJS.Timeout | undefined;
   try {
@@ -793,24 +822,45 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
       };
 
       sarvam.on('open', () => {
-        for (const payload of audioQueue.splice(0)) {
-          sarvam.sendRealtimeAudioInput({ event: 'audio_input', audio: payload });
+        for (const wavAudio of audioQueue.splice(0)) {
+          sarvam.transcribe({
+            audio: wavAudio,
+            sample_rate: SARVAM_STT_SAMPLE_RATE,
+            encoding: 'audio/wav',
+          });
         }
         greetWhenReady();
       });
 
       sarvam.on('message', (event) => {
-        if (event.event === 'transcript.partial' && currentStage !== 'COMPLETED' && streamSid && plivo.readyState === WebSocket.OPEN) {
+        const data = event.data;
+        if (
+          event.type === 'data'
+          && data
+          && 'transcript' in data
+          && data.transcript.trim()
+        ) {
           speechActivityGeneration += 1;
           silenceTimerGeneration += 1;
           clearSilenceTimer();
           generation += 1;
-          plivo.send(JSON.stringify({ event: 'clearAudio', streamId: streamSid }));
-        } else if (event.event === 'transcript.final' && event.text?.trim()) {
-          handleTranscript(event.text.trim());
-        } else if (event.event === 'error') {
-          console.error(JSON.stringify({ event: 'sarvam_stream_error', callId, code: event.code, message: event.message }));
-          if (event.is_fatal) plivo.close(1011, 'Speech recognition failed');
+          if (streamSid && plivo.readyState === WebSocket.OPEN) {
+            plivo.send(JSON.stringify({ event: 'clearAudio', streamId: streamSid }));
+          }
+          handleTranscript(data.transcript.trim());
+        } else if (
+          event.type === 'error'
+          && data
+          && 'code' in data
+          && 'error' in data
+        ) {
+          console.error(JSON.stringify({
+            event: 'sarvam_stream_error',
+            callId,
+            code: data.code,
+            message: data.error,
+          }));
+          plivo.close(1011, 'Speech recognition failed');
         }
       });
 
@@ -845,28 +895,31 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           if (sarvam.readyState === WebSocket.OPEN) {
             const mulaw = Buffer.from(event.media.payload, 'base64');
             const pcm8k = mulawToPcm(mulaw);
-            sarvam.sendRealtimeAudioInput({
-              event: 'audio_input',
-              audio: resamplePcm16(
-                pcm8k,
-                PLIVO_SAMPLE_RATE,
-                SARVAM_STT_SAMPLE_RATE,
-              ).toString('base64'),
-            });
-          } else if (audioQueue.length < 20) {
-            const pcm8k = mulawToPcm(Buffer.from(event.media.payload, 'base64'));
-            audioQueue.push(resamplePcm16(
+            const pcm16k = resamplePcm16(
               pcm8k,
               PLIVO_SAMPLE_RATE,
               SARVAM_STT_SAMPLE_RATE,
-            ).toString('base64'));
+            );
+            sarvam.transcribe({
+              audio: pcm16ToWav(pcm16k, SARVAM_STT_SAMPLE_RATE).toString('base64'),
+              sample_rate: SARVAM_STT_SAMPLE_RATE,
+              encoding: 'audio/wav',
+            });
+          } else if (audioQueue.length < 20) {
+            const pcm8k = mulawToPcm(Buffer.from(event.media.payload, 'base64'));
+            const pcm16k = resamplePcm16(
+              pcm8k,
+              PLIVO_SAMPLE_RATE,
+              SARVAM_STT_SAMPLE_RATE,
+            );
+            audioQueue.push(pcm16ToWav(pcm16k, SARVAM_STT_SAMPLE_RATE).toString('base64'));
           } else {
             console.error(JSON.stringify({ event: 'sarvam_audio_queue_full', callId }));
             plivo.close(1013, 'Speech recognition is overloaded');
           }
         } else if (event.event === 'stop') {
           if (sarvam.readyState === WebSocket.OPEN) {
-            sarvam.sendRealtimeEnd({ event: 'end' });
+            sarvam.flush();
           }
           void finalizeCall(currentStage === 'COMPLETED' ? undefined : CallOutcome.CALL_DISCONNECTED);
           plivo.close(1000, 'Call ended');

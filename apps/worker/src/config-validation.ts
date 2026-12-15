@@ -39,8 +39,8 @@ export function validateWorkerEnvironment(): void {
     throw new Error('PORT or AGENTSTREAM_PORT must be an integer between 1 and 65535');
   }
   const sttModel = process.env.SARVAM_STT_MODEL ?? 'saaras:v4';
-  if (sttModel !== 'saaras:v4' && sttModel !== 'saaras:v3-realtime') {
-    throw new Error('SARVAM_STT_MODEL must be saaras:v4 or saaras:v3-realtime');
+  if (sttModel !== 'saaras:v4' && sttModel !== 'saaras:v3') {
+    throw new Error('SARVAM_STT_MODEL must be saaras:v4 or saaras:v3');
   }
   const ttsModel = process.env.SARVAM_TTS_MODEL ?? 'bulbul:v4-flash';
   if (ttsModel !== 'bulbul:v4-flash' && ttsModel !== 'bulbul:v3') {

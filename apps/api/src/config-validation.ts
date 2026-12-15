@@ -50,8 +50,8 @@ export function validateApiEnvironment(): void {
     throw new Error('AGENTSTREAM_SECRET must contain at least 32 characters');
   }
   const sttModel = process.env.SARVAM_STT_MODEL ?? 'saaras:v4';
-  if (sttModel !== 'saaras:v4' && sttModel !== 'saaras:v3-realtime') {
-    throw new Error('SARVAM_STT_MODEL must be saaras:v4 or saaras:v3-realtime');
+  if (sttModel !== 'saaras:v4' && sttModel !== 'saaras:v3') {
+    throw new Error('SARVAM_STT_MODEL must be saaras:v4 or saaras:v3');
   }
   validateTtsConfig();
   const silenceTimeout = Number(process.env.CALL_SILENCE_TIMEOUT_MS ?? 8000);
