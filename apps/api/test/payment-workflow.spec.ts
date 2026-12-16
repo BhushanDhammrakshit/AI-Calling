@@ -2,6 +2,7 @@ import {
   applyConversationTurn,
   buildSystemPrompt,
   parseStructuredAiResponse,
+  parseStructuredAiResponseWithDiagnostics,
   resolvePaymentDate,
   StructuredAiResponse,
 } from '@ai-calling/payment-workflow';
@@ -40,6 +41,8 @@ describe('payment reminder conversation workflow', () => {
     expect(prompt).toContain('Required response language: "Marathi"');
     expect(prompt).toContain('Speak only in the required response language above.');
     expect(prompt).toContain('Do not ask whether you are speaking with the named customer.');
+    expect(prompt).toContain('Exact stage identifier from GREETING, WAITING_FOR_CUSTOMER, PAYMENT_REMINDER');
+    expect(prompt).toContain('This is a payment workflow outcome, not the phone/provider call status. Never return IN_PROGRESS.');
     expect(prompt).not.toContain('Verify that the person answering is the named customer');
   });
 
@@ -262,7 +265,49 @@ describe('payment reminder conversation workflow', () => {
     expect(parseStructuredAiResponse('{"speech_text":')).toBeNull();
   });
 
-  it('rejects structured output with an unknown intent', () => {
+  it('preserves usable speech and normalizes invalid metadata', () => {
+    const parsed = parseStructuredAiResponseWithDiagnostics(JSON.stringify({
+      speech_text: 'नमस्कार भूसणजी, मी भास्कर आयुर्वेदिकमधून बोलत आहे.',
+      intent: null,
+      next_stage: 'STAGE_2',
+      payment_date: null,
+      payment_reason: null,
+      call_status: 'IN_PROGRESS',
+      next_action: 'wait',
+      requires_followup: false,
+    }));
+
+    expect(parsed?.response).toMatchObject({
+      speech_text: 'नमस्कार भूसणजी, मी भास्कर आयुर्वेदिकमधून बोलत आहे.',
+      intent: 'OTHER',
+      call_status: 'CONVERSATION_COMPLETED',
+      next_action: 'wait',
+    });
+    expect(parsed?.response.next_stage).toBeUndefined();
+    expect(parsed?.normalizedFields).toEqual(['intent', 'next_stage', 'call_status']);
+  });
+
+  it('keeps a valid intent when the model confuses workflow and telephony statuses', () => {
+    const parsed = parseStructuredAiResponseWithDiagnostics(JSON.stringify({
+      speech_text: 'ठीक आहे.',
+      intent: 'ACKNOWLEDGEMENT',
+      next_stage: 'STAGE 2',
+      payment_date: null,
+      payment_reason: null,
+      call_status: 'IN_PROGRESS',
+      next_action: 'wait',
+      requires_followup: false,
+    }));
+
+    expect(parsed?.response).toMatchObject({
+      speech_text: 'ठीक आहे.',
+      intent: 'ACKNOWLEDGEMENT',
+      call_status: 'CONVERSATION_COMPLETED',
+    });
+    expect(parsed?.normalizedFields).toEqual(['next_stage', 'call_status']);
+  });
+
+  it('normalizes an unknown intent without discarding valid spoken content', () => {
     expect(parseStructuredAiResponse(JSON.stringify({
       speech_text: 'ठीक आहे.',
       intent: 'UNKNOWN',
@@ -271,7 +316,10 @@ describe('payment reminder conversation workflow', () => {
       call_status: 'CONVERSATION_COMPLETED',
       next_action: 'wait',
       requires_followup: false,
-    }))).toBeNull();
+    }))).toMatchObject({
+      speech_text: 'ठीक आहे.',
+      intent: 'OTHER',
+    });
   });
 
   it('handles a customer disconnect as a separate call outcome', () => {

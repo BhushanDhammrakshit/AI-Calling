@@ -9,7 +9,7 @@ import {
   applyConversationTurn,
   buildSystemPrompt,
   ConversationStage,
-  parseStructuredAiResponse,
+  parseStructuredAiResponseWithDiagnostics,
   PaymentOutcome,
   StructuredAiResponse,
 } from '@ai-calling/payment-workflow';
@@ -57,6 +57,7 @@ interface LlmAttemptTelemetry {
   finishReason: string | null;
   rawContentLength: number;
   content: string;
+  normalizedFields: string[];
   fallbackUsed: boolean;
 }
 
@@ -624,12 +625,14 @@ export async function generateReply(
       ? choice.message.content
       : '';
     const content = rawContent.trim();
-    const parsed = content ? parseStructuredAiResponse(content) : null;
+    const parseResult = content ? parseStructuredAiResponseWithDiagnostics(content) : null;
+    const parsed = parseResult?.response ?? null;
     const telemetry: LlmAttemptTelemetry = {
       requestId: result.id ?? response.headers.get('x-request-id'),
       finishReason: choice?.finish_reason ?? null,
       rawContentLength: rawContent.length,
       content: rawContent,
+      normalizedFields: parseResult?.normalizedFields ?? [],
       fallbackUsed: parsed === null,
     };
     console.info(JSON.stringify({
