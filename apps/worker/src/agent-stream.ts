@@ -1,7 +1,9 @@
 import { createHmac, timingSafeEqual } from 'crypto';
+import { mkdir, writeFile } from 'fs/promises';
+import path from 'path';
 import { CallOutcome, CallStatus, PrismaClient } from '@prisma/client';
 import IORedis from 'ioredis';
-import { SarvamAIClient } from 'sarvamai';
+import { SarvamAIClient, type SarvamAI } from 'sarvamai';
 import WebSocket, { RawData, WebSocketServer } from 'ws';
 import {
   applyConversationTurn,
@@ -13,6 +15,14 @@ import {
 } from '@ai-calling/payment-workflow';
 import type { AgentCallContext } from './call-worker';
 import { finalizeCallOutcome } from './call-outcomes';
+import {
+  advanceUnproductiveTurns,
+  classifyIdentityResponse,
+  finishCallAfterSpeech,
+  isTranscriptAcceptable,
+  MAX_UNPRODUCTIVE_TURNS,
+  TranscriptTurnBuffer,
+} from './voice-dialogue';
 
 interface PlivoEvent {
   event?: string;
@@ -32,6 +42,104 @@ interface SarvamTtsEvent {
 interface ChatMessage {
   role: 'system' | 'user' | 'assistant';
   content: string;
+}
+
+interface LlmAttemptTelemetry {
+  requestId: string | null;
+  finishReason: string | null;
+  rawContentLength: number;
+  content: string;
+  reasoningContent: string;
+  fallbackUsed: boolean;
+}
+
+interface NormalizedSarvamEvent {
+  type?: string;
+  data?: {
+    transcript?: string;
+    confidence?: number;
+    language_code?: string;
+    signal_type?: string;
+    code?: string;
+    error?: string;
+  };
+}
+
+interface SarvamConnection {
+  readonly readyState: number;
+  onOpen(handler: () => void): void;
+  onMessage(handler: (event: NormalizedSarvamEvent) => void): void;
+  onError(handler: (error: Error) => void): void;
+  onClose(handler: (code: number, reason: string) => void): void;
+  transcribe(wavAudio: string, pcmAudio: string): void;
+  flush(): void;
+  close(): void;
+}
+
+interface EmittableSarvamConnection extends SarvamConnection {
+  emitOpen(): void;
+  emitMessage(event: NormalizedSarvamEvent): void;
+  emitError(error: Error): void;
+  emitClose(code: number, reason: string): void;
+}
+
+function createSarvamConnection(
+  getReadyState: () => number,
+  transcribe: (wavAudio: string, pcmAudio: string) => void,
+  flush: () => void,
+  close: () => void,
+): EmittableSarvamConnection {
+  let openHandler = () => {};
+  let messageHandler = (_event: NormalizedSarvamEvent) => {};
+  let errorHandler = (_error: Error) => {};
+  let closeHandler = (_code: number, _reason: string) => {};
+  return {
+    get readyState() {
+      return getReadyState();
+    },
+    onOpen(handler) {
+      openHandler = handler;
+    },
+    onMessage(handler) {
+      messageHandler = handler;
+    },
+    onError(handler) {
+      errorHandler = handler;
+    },
+    onClose(handler) {
+      closeHandler = handler;
+    },
+    transcribe,
+    flush,
+    close,
+    emitOpen: () => openHandler(),
+    emitMessage: (event) => messageHandler(event),
+    emitError: (error) => errorHandler(error),
+    emitClose: (code, reason) => closeHandler(code, reason),
+  };
+}
+
+async function waitForSarvamSocketOpen(
+  waitForOpen: () => Promise<unknown>,
+  close: () => void,
+): Promise<void> {
+  let timeout: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      waitForOpen(),
+      new Promise<never>((_, reject) => {
+        timeout = setTimeout(
+          () => reject(new Error('Sarvam STT WebSocket connection timed out')),
+          10_000,
+        );
+      }),
+    ]);
+  } catch (error) {
+    close();
+    throw error;
+  } finally {
+    if (timeout) clearTimeout(timeout);
+  }
 }
 
 export function buildModelMessages(
@@ -57,6 +165,28 @@ const languageCodes: Record<string, 'hi-IN' | 'mr-IN' | 'en-IN' | 'gu-IN' | 'ta-
   Kannada: 'kn-IN',
   Bengali: 'bn-IN',
 };
+
+function configuredSttLanguage(
+  tenantLanguageCode: string | undefined,
+  mode: 'realtime' | 'legacy',
+): SarvamAI.SpeechToTextStreamingLanguageCode | SarvamAI.SpeechToTextRealtimeStreamingLanguageCode {
+  const configured = process.env.SARVAM_STT_LANGUAGE_CODE?.trim();
+  const language = tenantLanguageCode ?? configured ?? 'auto';
+  if (language.toLowerCase() === 'auto' || language.toLowerCase() === 'unknown') {
+    return mode === 'realtime' ? 'auto' : 'unknown';
+  }
+  const code = languageCodes[language] ?? language;
+  const supported = new Set([
+    'as-IN', 'bn-IN', 'brx-IN', 'doi-IN', 'en-IN', 'gu-IN', 'hi-IN', 'kn-IN',
+    'kok-IN', 'ks-IN', 'mai-IN', 'ml-IN', 'mni-IN', 'mr-IN', 'ne-IN', 'or-IN',
+    'pa-IN', 'sa-IN', 'sat-IN', 'sd-IN', 'ta-IN', 'te-IN', 'ur-IN',
+  ]);
+  if (!supported.has(code)) {
+    throw new Error('Tenant STT language must be auto or a supported Indian language');
+  }
+  return code as SarvamAI.SpeechToTextStreamingLanguageCode
+    & SarvamAI.SpeechToTextRealtimeStreamingLanguageCode;
+}
 
 function parseJson<T>(raw: RawData): T {
   return JSON.parse(raw.toString()) as T;
@@ -425,10 +555,14 @@ function getConfiguredNumber(name: string, fallback: number, minimum: number): n
   return Number.isFinite(value) && value >= minimum ? value : fallback;
 }
 
-async function generateReply(messages: ChatMessage[], callId: string): Promise<StructuredAiResponse | null> {
+export async function generateReply(
+  messages: ChatMessage[],
+  callId: string,
+  onAttempt?: (telemetry: LlmAttemptTelemetry) => void,
+): Promise<StructuredAiResponse | null> {
   const apiKey = process.env.SARVAM_API_KEY;
   if (!apiKey) throw new Error('SARVAM_API_KEY is not configured');
-  const attempt = async (): Promise<StructuredAiResponse | null> => {
+  const attempt = async (attemptNumber: number): Promise<StructuredAiResponse | null> => {
     const response = await fetch('https://api.sarvam.ai/v2/chat/completions', {
       method: 'POST',
       headers: {
@@ -438,36 +572,52 @@ async function generateReply(messages: ChatMessage[], callId: string): Promise<S
       body: JSON.stringify({
         model: process.env.SARVAM_CHAT_MODEL ?? 'sarvam-105b-conversations',
         messages,
-        max_tokens: getConfiguredNumber('SARVAM_CHAT_MAX_TOKENS', 300, 90),
+        max_tokens: getConfiguredNumber('SARVAM_CHAT_MAX_TOKENS', 1200, 300),
         temperature: 0.3,
         response_format: { type: 'json_object' },
       }),
       signal: AbortSignal.timeout(20_000),
     });
     if (!response.ok) throw new Error(`Sarvam chat returned HTTP ${response.status}`);
-    const result = await response.json() as { choices?: Array<{ message?: { content?: string } }> };
-    const content = result.choices?.[0]?.message?.content?.trim();
-    if (!content) throw new Error('Sarvam chat response did not include a reply');
-    return parseStructuredAiResponse(content);
+    const result = await response.json() as {
+      id?: string;
+      choices?: Array<{
+        finish_reason?: string | null;
+        message?: { content?: unknown; reasoning_content?: unknown };
+      }>;
+    };
+    const choice = result.choices?.[0];
+    const rawContent = typeof choice?.message?.content === 'string'
+      ? choice.message.content
+      : '';
+    const reasoningContent = typeof choice?.message?.reasoning_content === 'string'
+      ? choice.message.reasoning_content
+      : '';
+    const content = rawContent.trim();
+    const parsed = content ? parseStructuredAiResponse(content) : null;
+    const telemetry: LlmAttemptTelemetry = {
+      requestId: result.id ?? response.headers.get('x-request-id'),
+      finishReason: choice?.finish_reason ?? null,
+      rawContentLength: rawContent.length,
+      content: rawContent,
+      reasoningContent,
+      fallbackUsed: parsed === null,
+    };
+    console.info(JSON.stringify({
+      event: 'voice_llm_attempt',
+      callId,
+      attempt: attemptNumber,
+      ...telemetry,
+    }));
+    onAttempt?.(telemetry);
+    return parsed;
   };
 
-  let parsed = await attempt();
-  if (!parsed) {
-    console.error(JSON.stringify({
-      event: 'voice_model_invalid_response',
-      callId,
-      attempt: 1,
-    }));
-    parsed = await attempt();
-    if (!parsed) {
-      console.error(JSON.stringify({
-        event: 'voice_model_invalid_response',
-        callId,
-        attempt: 2,
-      }));
-    }
+  for (let attemptNumber = 1; attemptNumber <= 2; attemptNumber += 1) {
+    const parsed = await attempt(attemptNumber);
+    if (parsed) return parsed;
   }
-  return parsed;
+  return null;
 }
 
 async function sendSpeech(
@@ -547,27 +697,21 @@ function toCallOutcome(outcome: PaymentOutcome): CallOutcome {
   return outcome as CallOutcome;
 }
 
-function fallbackSpeech(stage: ConversationStage, context: AgentCallContext): string {
-  if (stage === 'GREETING' || stage === 'WAITING_FOR_CUSTOMER') {
-    return `नमस्कार ${context.customerName.split(/\s+/)[0]}जी, मी ${context.businessName} मधून बोलत आहे.`;
-  }
-  if (stage === 'PAYMENT_REMINDER') {
-    return context.pendingAmount
-      ? `तुमचे ${context.pendingAmount} रुपये बाकी आहेत. तुम्ही कधीपर्यंत भरू शकाल?`
-      : 'तुम्ही हा भुगतान कधी करणार आहात?';
-  }
-  if (stage === 'COLLECTING_REASON') return 'तुम्ही हे भुगतान का पुढे ढकलत आहात?';
-  if (stage === 'COLLECTING_PAYMENT_DATE') return 'तुम्ही कधीपर्यंत भरू शकाल?';
-  return 'कृपया थोडक्यात स्पष्ट करा.';
+function unclearSpeech(language: string): string {
+  const messages: Record<string, string> = {
+    English: "I couldn't hear you clearly, could you say that again?",
+    Hindi: 'मुझे आपकी बात साफ़ सुनाई नहीं दी। क्या आप फिर से कहेंगे?',
+    Marathi: 'मला तुमचे बोलणे स्पष्ट ऐकू आले नाही. कृपया पुन्हा सांगाल का?',
+  };
+  return messages[language] ?? messages.English;
 }
 
-function fallbackStructuredResponse(
-  stage: ConversationStage,
-  context: AgentCallContext,
+export function fallbackStructuredResponse(
+  context: Pick<AgentCallContext, 'language'>,
 ): StructuredAiResponse {
   return {
-    speech_text: fallbackSpeech(stage, context),
-    intent: stage === 'GREETING' ? 'GREETING' : 'UNCLEAR_RESPONSE',
+    speech_text: unclearSpeech(context.language),
+    intent: 'UNCLEAR_RESPONSE',
     payment_date: null,
     payment_reason: null,
     call_status: 'CONVERSATION_COMPLETED',
@@ -576,42 +720,223 @@ function fallbackStructuredResponse(
   };
 }
 
-async function startSarvamSocket(context: AgentCallContext) {
+function identityIntroduction(context: AgentCallContext): string {
+  const firstName = context.customerName.trim().split(/\s+/)[0] || context.customerName;
+  const messages: Record<string, string> = {
+    English: `This is ${context.businessName} calling about your account. Am I speaking with ${firstName}?`,
+    Hindi: `मैं ${context.businessName} से आपके खाते के बारे में बात कर रहा हूँ। क्या मैं ${firstName} जी से बात कर रहा हूँ?`,
+    Marathi: `मी ${context.businessName} मधून तुमच्या खात्याबद्दल बोलत आहे. मी ${firstName}जींशी बोलत आहे का?`,
+  };
+  return messages[context.language] ?? messages.English;
+}
+
+function identityGreeting(context: AgentCallContext): string {
+  const firstName = context.customerName.trim().split(/\s+/)[0] || context.customerName;
+  const messages: Record<string, string> = {
+    English: `Hello ${firstName}, am I speaking with ${firstName}?`,
+    Hindi: `नमस्ते ${firstName} जी, क्या मैं ${firstName} जी से बात कर रहा हूँ?`,
+    Marathi: `नमस्कार ${firstName}जी, मी ${firstName}जींशी बोलत आहे का?`,
+  };
+  return messages[context.language] ?? messages.English;
+}
+
+function companyPurpose(context: AgentCallContext): string {
+  const messages: Record<string, string> = {
+    English: `This is ${context.businessName} calling about your pending payment.`,
+    Hindi: `मैं ${context.businessName} से आपके बकाया भुगतान के बारे में बात कर रहा हूँ।`,
+    Marathi: `मी ${context.businessName} मधून तुमच्या प्रलंबित पेमेंटबद्दल बोलत आहे.`,
+  };
+  return messages[context.language] ?? messages.English;
+}
+
+function paymentReminder(context: AgentCallContext): string {
+  const amount = context.pendingAmount;
+  const messages: Record<string, (amountText: string) => string> = {
+    English: (value) => value
+      ? `Your pending balance is ${value} rupees. When do you expect to pay?`
+      : 'I am calling about your account. When do you expect to make the payment?',
+    Hindi: (value) => value
+      ? `आपकी ${value} रुपये की राशि बाकी है। आप कब तक भुगतान कर पाएँगे?`
+      : 'मैं आपके खाते के बारे में बात कर रहा हूँ। आप कब तक भुगतान कर पाएँगे?',
+    Marathi: (value) => value
+      ? `तुमची ${value} रुपयांची रक्कम बाकी आहे. तुम्ही कधीपर्यंत पैसे भरू शकाल?`
+      : 'मी तुमच्या खात्याबद्दल बोलत आहे. तुम्ही कधीपर्यंत पैसे भरू शकाल?',
+  };
+  return (messages[context.language] ?? messages.English)(amount ?? '');
+}
+
+function identityFarewell(language: string): string {
+  const messages: Record<string, string> = {
+    English: 'Sorry to disturb you. Thank you, goodbye.',
+    Hindi: 'असुविधा के लिए क्षमा करें। धन्यवाद, नमस्ते।',
+    Marathi: 'त्रास दिल्याबद्दल क्षमस्व. धन्यवाद, नमस्कार.',
+  };
+  return messages[language] ?? messages.English;
+}
+
+function providerFailureApology(language: string): string {
+  const messages: Record<string, string> = {
+    English: 'Sorry, we are having a technical issue. We will contact you later. Goodbye.',
+    Hindi: 'क्षमा करें, तकनीकी समस्या आ रही है। हम बाद में संपर्क करेंगे। नमस्ते।',
+    Marathi: 'क्षमस्व, तांत्रिक अडचण आली आहे. आम्ही नंतर संपर्क करू. नमस्कार.',
+  };
+  return messages[language] ?? messages.English;
+}
+
+async function hangupPlivoCall(
+  prisma: PrismaClient,
+  callId: string,
+  tenantId: string,
+  reason: string,
+): Promise<void> {
+  const call = await prisma.call.findFirst({
+    where: { id: callId, tenantId },
+    select: { providerCallId: true },
+  });
+  if (!call?.providerCallId) {
+    throw new Error('Plivo call UUID is unavailable for hangup');
+  }
+  const authId = process.env.PLIVO_AUTH_ID;
+  const authToken = process.env.PLIVO_AUTH_TOKEN;
+  if (!authId || !authToken) throw new Error('Plivo hangup credentials are not configured');
+  const response = await fetch(
+    `https://api.plivo.com/v1/Account/${encodeURIComponent(authId)}/Call/${encodeURIComponent(call.providerCallId)}/`,
+    {
+      method: 'DELETE',
+      headers: {
+        Authorization: `Basic ${Buffer.from(`${authId}:${authToken}`).toString('base64')}`,
+      },
+      signal: AbortSignal.timeout(10_000),
+    },
+  );
+  if (!response.ok) throw new Error(`Plivo hangup returned HTTP ${response.status}`);
+  console.info(JSON.stringify({ event: 'call_hangup_requested', callId, reason }));
+}
+
+function startSarvamSocket(context: AgentCallContext): Promise<SarvamConnection> {
   const apiKey = process.env.SARVAM_API_KEY;
   if (!apiKey) throw new Error('SARVAM_API_KEY is not configured');
   const model = process.env.SARVAM_STT_MODEL ?? 'saaras:v4';
-  if (model !== 'saaras:v4' && model !== 'saaras:v3') {
-    throw new Error('SARVAM_STT_MODEL must be saaras:v4 or saaras:v3');
+  const mode = process.env.SARVAM_STT_MODE ?? 'legacy';
+  if (mode !== 'realtime' && mode !== 'legacy') {
+    throw new Error('SARVAM_STT_MODE must be realtime or legacy');
   }
+  const allowedModels = mode === 'realtime'
+    ? ['saaras:v4', 'saaras:v3-realtime']
+    : ['saaras:v4', 'saaras:v3'];
+  if (!allowedModels.includes(model)) {
+    throw new Error(`SARVAM_STT_MODEL must be ${allowedModels.join(' or ')} for ${mode} STT`);
+  }
+  const sttLanguage = configuredSttLanguage(context.tenantSttLanguageCode, mode);
   const client = new SarvamAIClient({ apiSubscriptionKey: apiKey });
-  const socket = await client.speechToTextStreaming.connect({
-    'language-code': languageCodes[context.language] ?? 'hi-IN',
-    model,
-    input_audio_codec: 'wav',
-    sample_rate: String(SARVAM_STT_SAMPLE_RATE),
-    'Api-Subscription-Key': apiKey,
-    high_vad_sensitivity: 'false',
-    vad_signals: 'true',
-    reconnectAttempts: 0,
-  });
-  let timeout: NodeJS.Timeout | undefined;
-  try {
-    await Promise.race([
-      socket.waitForOpen(),
-      new Promise<never>((_, reject) => {
-        timeout = setTimeout(
-          () => reject(new Error('Sarvam STT WebSocket connection timed out')),
-          10_000,
-        );
-      }),
-    ]);
-    return socket;
-  } catch (error) {
-    socket.close();
-    throw error;
-  } finally {
-    if (timeout) clearTimeout(timeout);
-  }
+  const normalizedModel = model === 'saaras:v3'
+    ? mode === 'realtime' ? 'saaras:v3-realtime' : 'saaras:v3'
+    : model;
+
+  return (async () => {
+    if (mode === 'realtime') {
+      const socket = await client.speechToTextRealtimeStreaming.connect({
+          language_code: sttLanguage as SarvamAI.SpeechToTextRealtimeStreamingLanguageCode,
+          model: normalizedModel as SarvamAI.SpeechToTextRealtimeStreamingModel,
+          endpointing: 'vad',
+          encoding: 'linear16',
+          sample_rate: String(SARVAM_STT_SAMPLE_RATE),
+          'Api-Subscription-Key': apiKey,
+          reconnectAttempts: 0,
+        });
+      const connection = createSarvamConnection(
+        () => socket.readyState,
+        (_wavAudio, pcmAudio) => {
+          socket.sendRealtimeAudioInput({ event: 'audio_input', audio: pcmAudio });
+        },
+        () => {},
+        () => socket.close(),
+      );
+      socket.on('open', () => connection.emitOpen());
+      socket.on('message', (event) => {
+        if (event.event === 'vad.speech_start') {
+          connection.emitMessage({ type: 'events', data: { signal_type: 'START_SPEECH' } });
+        } else if (event.event === 'vad.speech_end') {
+          connection.emitMessage({ type: 'events', data: { signal_type: 'END_SPEECH' } });
+        } else if (event.event === 'transcript.final') {
+          connection.emitMessage({
+            type: 'data',
+            data: {
+              transcript: event.text,
+              confidence: event.language_confidence,
+              language_code: event.language,
+            },
+          });
+        } else if (event.event === 'error') {
+          connection.emitMessage({
+            type: 'error',
+            data: { code: event.code, error: event.message },
+          });
+        }
+      });
+      socket.on('error', (error) => connection.emitError(error));
+      socket.on('close', (event) => connection.emitClose(event.code, event.reason));
+      await waitForSarvamSocketOpen(() => socket.waitForOpen(), () => socket.close());
+      return connection;
+    }
+
+    const socket = await client.speechToTextStreaming.connect({
+          'language-code': sttLanguage as SarvamAI.SpeechToTextStreamingLanguageCode,
+          model: normalizedModel as SarvamAI.SpeechToTextStreamingModel,
+          input_audio_codec: 'wav',
+          sample_rate: String(SARVAM_STT_SAMPLE_RATE),
+          'Api-Subscription-Key': apiKey,
+          high_vad_sensitivity: 'false',
+          vad_signals: 'true',
+          reconnectAttempts: 0,
+        });
+    const connection = createSarvamConnection(
+      () => socket.readyState,
+      (wavAudio) => {
+        socket.transcribe({
+          audio: wavAudio,
+          sample_rate: SARVAM_STT_SAMPLE_RATE,
+          encoding: 'audio/wav',
+        });
+      },
+      () => socket.flush(),
+      () => socket.close(),
+    );
+    socket.on('open', () => connection.emitOpen());
+    socket.on('message', (event) => {
+      if (event.type === 'data' && 'transcript' in event.data) {
+        connection.emitMessage({
+          type: 'data',
+          data: {
+            transcript: event.data.transcript,
+            confidence: 'language_probability' in event.data
+              ? event.data.language_probability ?? undefined
+              : undefined,
+            language_code: 'language_code' in event.data
+              ? event.data.language_code
+              : undefined,
+          },
+        });
+      } else if (event.type === 'events' && 'signal_type' in event.data) {
+        connection.emitMessage({
+          type: 'events',
+          data: { signal_type: event.data.signal_type },
+        });
+      } else if (event.type === 'error' && 'error' in event.data) {
+        connection.emitMessage({
+          type: 'error',
+          data: {
+            code: 'code' in event.data ? event.data.code : 'unknown',
+            error: event.data.error,
+          },
+        });
+      }
+    });
+    socket.on('error', (error) => connection.emitError(error));
+    socket.on('close', (event) => connection.emitClose(event.code, event.reason));
+    await waitForSarvamSocketOpen(() => socket.waitForOpen(), () => socket.close());
+    return connection;
+  })();
 }
 
 export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): WebSocketServer {
@@ -632,6 +957,15 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
       return;
     }
 
+    const earlyPlivoMessages: RawData[] = [];
+    let plivoMessageHandlerReady = false;
+    const handlePlivoMessage = (raw: RawData) => {
+      if (!plivoMessageHandlerReady) earlyPlivoMessages.push(raw);
+    };
+    plivoMessageHandlerReady = true;
+    plivo.on('message', handlePlivoMessage);
+    for (const raw of earlyPlivoMessages.splice(0)) handlePlivoMessage(raw);
+
     void redis.get(`agent-call:${callId}`).then(async (serializedContext) => {
       if (!serializedContext) {
         plivo.close(1008, 'Call context expired');
@@ -639,28 +973,69 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
       }
 
       const context = JSON.parse(serializedContext) as AgentCallContext;
-      const sarvam = await startSarvamSocket(context);
+      let sarvam: SarvamConnection;
+      try {
+        sarvam = await startSarvamSocket(context);
+      } catch (error) {
+        console.error(JSON.stringify({
+          event: 'sarvam_stream_start_failed',
+          callId,
+          message: error instanceof Error ? error.message : 'unknown error',
+        }));
+        try {
+          await sendSpeech(providerFailureApology(context.language), context, plivo, 0, () => 0);
+          await new Promise((resolve) => setTimeout(resolve, 250));
+          await hangupPlivoCall(prisma, callId, context.tenantId, 'speech_provider_failure');
+        } catch (hangupError) {
+          console.error(JSON.stringify({
+            event: 'provider_failure_hangup_failed',
+            callId,
+            message: hangupError instanceof Error ? hangupError.message : 'unknown error',
+          }));
+        } finally {
+          plivo.close(1011, 'Speech recognition failed');
+          await prisma.call.updateMany({
+            where: { id: callId, tenantId: context.tenantId },
+            data: {
+              status: CallStatus.FAILED,
+              endedAt: new Date(),
+              outcome: 'provider failed',
+              outcomeType: CallOutcome.PROVIDER_FAILED,
+              outcomeAt: new Date(),
+              outcomeProcessedAt: new Date(),
+              summary: 'Speech recognition failed during the call.',
+              transcript: `Agent: ${providerFailureApology(context.language)}`,
+            },
+          });
+          await redis.del(`agent-call:${callId}`);
+        }
+        return;
+      }
       let streamSid = '';
       let generation = 0;
       let hasStarted = false;
       let hasGreeted = false;
       let replyQueue = Promise.resolve();
       let aiSpeaking = false;
-      let aiSpeakingStartedAt = 0;
+      let turnLocked = false;
       let vadSpeechSeen = false;
       let vadSpeechStartedAt = 0;
       let vadSpeechEndedAt = 0;
-      let pendingCustomerSpeech: Array<{ text: string; durationMs: number }> = [];
-      let processPendingCustomerSpeech = () => {};
+      let pendingTranscriptConfidence: number | undefined;
+      let pendingTranscriptLanguage: string | undefined;
+      let pendingTranscriptTimestamp = '';
       const conversationMessages: Array<{ role: 'user' | 'assistant'; content: string }> = [];
       let finalizePromise: Promise<void> | null = null;
-      const audioQueue: string[] = [];
+      const audioQueue: Array<{ wavAudio: string; pcmAudio: string }> = [];
+      const audioDump: Buffer[] = [];
       let currentStage: ConversationStage = 'GREETING';
       let paymentReason: string | null = null;
       let promisedPaymentDate: string | null = null;
       let requiresFollowup = false;
       let followUpReason: string | null = null;
       let paymentClaimedPaid = false;
+      let identityVerified = false;
+      let unproductiveTurns = 0;
       let endRequested = false;
       let silenceTimer: NodeJS.Timeout | undefined;
       let silenceTimerGeneration = 0;
@@ -706,6 +1081,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           },
           data: {
             conversationStage: stage,
+            identityVerified,
             promisedPaymentDate: promisedPaymentDate ? new Date(`${promisedPaymentDate}T00:00:00.000Z`) : undefined,
             paymentReason,
             paymentClaimedPaid,
@@ -732,7 +1108,6 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         const queuedReply = replyQueue.then(async () => {
           conversationMessages.push({ role: 'assistant', content: response.speech_text });
           aiSpeaking = true;
-          aiSpeakingStartedAt = Date.now();
           try {
             if (preparedAudio) {
               await sendPreparedSpeech(preparedAudio, plivo, generation, () => generation);
@@ -741,11 +1116,19 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
             }
           } finally {
             aiSpeaking = false;
-            processPendingCustomerSpeech();
           }
-          if (closeAfter && !endRequested && plivo.readyState === WebSocket.OPEN) {
-            endRequested = true;
-            plivo.close(1000, 'Conversation completed');
+          if (closeAfter) {
+            callHangupReason = callHangupReason || response.call_status;
+            await finishCallAfterSpeech(
+              async () => new Promise((resolve) => setTimeout(resolve, 300)),
+              () => hangupPlivoCall(prisma, callId, context.tenantId, response.call_status),
+              () => {
+                sarvam.close();
+                if (plivo.readyState === WebSocket.OPEN) {
+                  plivo.close(1000, response.call_status);
+                }
+              },
+            );
           }
         });
         replyQueue = queuedReply;
@@ -756,16 +1139,204 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         return queuedReply;
       };
 
+      const armSilenceTimer = (
+        activityGeneration: number,
+        expectedStage: ConversationStage,
+      ) => {
+        if (
+          activityGeneration !== speechActivityGeneration
+          || currentStage !== expectedStage
+          || endRequested
+        ) {
+          return;
+        }
+        const timerGeneration = ++silenceTimerGeneration;
+        clearSilenceTimer();
+        silenceTimer = setTimeout(() => {
+          silenceTimer = undefined;
+          if (
+            timerGeneration !== silenceTimerGeneration
+            || activityGeneration !== speechActivityGeneration
+            || currentStage !== expectedStage
+            || endRequested
+          ) {
+            return;
+          }
+
+          const response: StructuredAiResponse = {
+            speech_text: noResponseFarewell(context.language),
+            intent: 'NO_RESPONSE',
+            payment_date: null,
+            payment_reason: paymentReason,
+            call_status: 'NO_RESPONSE',
+            next_action: 'end_call',
+            requires_followup: true,
+          };
+          currentStage = 'COMPLETED';
+          endRequested = true;
+          callHangupReason = callHangupReason || response.call_status;
+          requiresFollowup = true;
+          followUpReason = 'Customer did not respond.';
+          silenceTimerGeneration += 1;
+          void persistWorkflow(currentStage, response, true, CallOutcome.NO_RESPONSE)
+            .then(() => reply(response, true))
+            .catch((error: unknown) => {
+              console.error(JSON.stringify({
+                event: 'no_response_persistence_failed',
+                callId,
+                message: error instanceof Error ? error.message : 'unknown error',
+              }));
+              plivo.close(1011, 'Call outcome could not be saved');
+            });
+        }, silenceTimeoutMs);
+      };
+
       const requestReply = async (
         customerText: string,
         intentHint?: StructuredAiResponse['intent'],
         preparedResponse?: StructuredAiResponse,
         preparedAudio?: Buffer,
+        sttTelemetry?: { confidence?: number; languageCode?: string; timestamp: string },
       ) => {
+        const stateBefore = currentStage;
         const activityGeneration = speechActivityGeneration;
+        const logTurn = (
+          response: StructuredAiResponse,
+          fallbackUsed: boolean,
+          llmTelemetry?: LlmAttemptTelemetry,
+        ) => {
+          console.info(JSON.stringify({
+            event: 'voice_turn',
+            callId,
+            timestamp: new Date().toISOString(),
+            sttText: customerText,
+            sttConfidence: sttTelemetry?.confidence ?? null,
+            sttLanguageCode: sttTelemetry?.languageCode ?? null,
+            sttTimestamp: sttTelemetry?.timestamp ?? null,
+            ttsPlaying: aiSpeaking,
+            llmRequestId: llmTelemetry?.requestId ?? null,
+            finishReason: llmTelemetry?.finishReason ?? null,
+            rawContentLength: llmTelemetry?.rawContentLength ?? 0,
+            fallbackUsed,
+            historyLength: conversationMessages.length,
+            dialogueStateBefore: stateBefore,
+            dialogueStateAfter: currentStage,
+            hangupReason: callHangupReason || null,
+            intent: response.intent,
+          }));
+        };
+
+        if (customerText.trim() && intentHint !== 'GREETING' && !identityVerified) {
+          const identityResult = classifyIdentityResponse(customerText);
+          const previousAssistant = conversationMessages
+            .slice(0, -1)
+            .reverse()
+            .find((message) => message.role === 'assistant');
+          const repeatedIdentityPrompt = previousAssistant?.content.trim().replace(/\s+/g, ' ').toLowerCase()
+            === identityIntroduction(context).trim().replace(/\s+/g, ' ').toLowerCase();
+          let response: StructuredAiResponse;
+          let completed = false;
+          if (identityResult === 'affirmative') {
+            identityVerified = true;
+            currentStage = 'PAYMENT_REMINDER';
+            unproductiveTurns = 0;
+            response = {
+              speech_text: paymentReminder(context),
+              intent: 'ACKNOWLEDGEMENT',
+              payment_date: null,
+              payment_reason: paymentReason,
+              call_status: 'CONVERSATION_COMPLETED',
+              next_action: 'wait',
+              requires_followup: false,
+            };
+          } else if (identityResult === 'wrong_person') {
+            currentStage = 'COMPLETED';
+            completed = true;
+            response = {
+              speech_text: identityFarewell(context.language),
+              intent: 'OTHER',
+              payment_date: null,
+              payment_reason: null,
+              call_status: 'CALL_DISCONNECTED',
+              next_action: 'end_call',
+              requires_followup: false,
+            };
+          } else {
+            unproductiveTurns = advanceUnproductiveTurns(unproductiveTurns, false);
+            completed = unproductiveTurns >= MAX_UNPRODUCTIVE_TURNS;
+            currentStage = completed ? 'COMPLETED' : 'WAITING_FOR_CUSTOMER';
+            response = {
+              speech_text: completed
+                ? identityFarewell(context.language)
+                : repeatedIdentityPrompt
+                  ? unclearSpeech(context.language)
+                  : identityIntroduction(context),
+              intent: identityResult === 'question' ? 'QUESTION' : 'UNCLEAR_RESPONSE',
+              payment_date: null,
+              payment_reason: null,
+              call_status: completed ? 'CONVERSATION_COMPLETED' : 'CONVERSATION_COMPLETED',
+              next_action: completed ? 'end_call' : 'wait',
+              requires_followup: completed,
+            };
+            if (completed) {
+              requiresFollowup = true;
+              followUpReason = 'Unable to confirm customer identity after three unproductive turns.';
+            }
+          }
+          if (completed) {
+            endRequested = true;
+            callHangupReason = callHangupReason || response.call_status;
+          }
+          await persistWorkflow(currentStage, response, completed);
+          logTurn(response, false);
+          await reply(response, completed, preparedAudio);
+          if (!completed && response.next_action === 'wait') {
+            armSilenceTimer(activityGeneration, currentStage);
+          }
+          return;
+        }
+
+        if (
+          customerText.trim()
+          && identityVerified
+          && classifyIdentityResponse(customerText) === 'question'
+        ) {
+          const previousAssistant = conversationMessages
+            .slice(0, -1)
+            .reverse()
+            .find((message) => message.role === 'assistant');
+          const repeatedSpeech = previousAssistant?.content.trim().replace(/\s+/g, ' ').toLowerCase()
+            === companyPurpose(context).trim().replace(/\s+/g, ' ').toLowerCase();
+          unproductiveTurns = advanceUnproductiveTurns(unproductiveTurns, !repeatedSpeech);
+          const completed = unproductiveTurns >= MAX_UNPRODUCTIVE_TURNS;
+          if (completed) {
+            endRequested = true;
+            currentStage = 'COMPLETED';
+            requiresFollowup = true;
+            followUpReason = 'Unable to move the conversation forward after repeated questions.';
+          }
+          const response: StructuredAiResponse = {
+            speech_text: completed
+              ? identityFarewell(context.language)
+              : repeatedSpeech ? unclearSpeech(context.language) : companyPurpose(context),
+            intent: 'QUESTION',
+            payment_date: null,
+            payment_reason: paymentReason,
+            call_status: 'CONVERSATION_COMPLETED',
+            next_action: completed ? 'end_call' : 'wait',
+            requires_followup: completed,
+          };
+          if (completed) callHangupReason = callHangupReason || response.call_status;
+          await persistWorkflow(currentStage, response, completed);
+          logTurn(response, false);
+          await reply(response, completed);
+          if (!completed) armSilenceTimer(activityGeneration, currentStage);
+          return;
+        }
+
         const prompt = buildSystemPrompt({
           businessName: context.businessName,
-          customerData: customerData(context),
+          customerData: { ...customerData(context), identityVerified },
           knowledgeBase: context.script,
           language: context.language,
           currentDate: JSON.stringify({
@@ -776,11 +1347,15 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           flowStage: currentStage,
         });
         let modelResponse: StructuredAiResponse | null = preparedResponse ?? null;
+        let llmTelemetry: LlmAttemptTelemetry | undefined;
         if (!modelResponse) {
           try {
             modelResponse = await generateReply(
               buildModelMessages(prompt, conversationMessages, customerText),
               callId,
+              (telemetry) => {
+                llmTelemetry = telemetry;
+              },
             );
           } catch (error) {
             console.error(JSON.stringify({
@@ -790,10 +1365,8 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
             }));
           }
         }
-        const fallbackStage = currentStage === 'WAITING_FOR_CUSTOMER'
-          ? 'PAYMENT_REMINDER'
-          : currentStage;
-        const safeModelResponse = modelResponse ?? fallbackStructuredResponse(fallbackStage, context);
+        const fallbackUsed = modelResponse === null;
+        const safeModelResponse = modelResponse ?? fallbackStructuredResponse(context);
         if (intentHint) safeModelResponse.intent = intentHint;
         const result = applyConversationTurn(
           currentStage,
@@ -804,106 +1377,171 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           extensionLimit,
           paymentReason,
         );
-        currentStage = result.stage;
-        promisedPaymentDate = result.promisedPaymentDate ?? promisedPaymentDate;
-        paymentReason = result.paymentReason;
-        requiresFollowup = result.requiresFollowup;
-        followUpReason = result.followUpReason;
-        paymentClaimedPaid = result.paymentClaimedPaid;
-        await persistWorkflow(currentStage, result.response, result.completed);
-        const timerGeneration = ++silenceTimerGeneration;
-        clearSilenceTimer();
-        const replyPromise = reply(result.response, result.completed, preparedAudio);
-        if (!result.completed && result.response.next_action === 'wait') {
-          void replyPromise.then(() => {
-            if (
-              timerGeneration !== silenceTimerGeneration ||
-              activityGeneration !== speechActivityGeneration ||
-              currentStage !== result.stage ||
-              endRequested
-            ) {
-              return;
+        const previousAssistant = conversationMessages
+          .slice(0, -1)
+          .reverse()
+          .find((message) => message.role === 'assistant');
+        const repeatedSpeech = !result.completed
+          && previousAssistant?.content.trim().replace(/\s+/g, ' ').toLowerCase()
+            === result.response.speech_text.trim().replace(/\s+/g, ' ').toLowerCase();
+        const productive = result.completed
+          || result.promisedPaymentDate !== null
+          || (result.stage !== stateBefore && !repeatedSpeech);
+        unproductiveTurns = advanceUnproductiveTurns(unproductiveTurns, productive);
+        let response = repeatedSpeech
+          ? {
+              ...result.response,
+              speech_text: unclearSpeech(context.language),
+              intent: 'UNCLEAR_RESPONSE' as const,
+              next_action: 'wait' as const,
             }
-            silenceTimer = setTimeout(() => {
-              silenceTimer = undefined;
-              if (
-                timerGeneration !== silenceTimerGeneration ||
-                activityGeneration !== speechActivityGeneration ||
-                currentStage !== result.stage ||
-                endRequested
-              ) {
-                return;
-              }
-
-              const response: StructuredAiResponse = {
-                speech_text: noResponseFarewell(context.language),
-                intent: 'NO_RESPONSE',
-                payment_date: null,
-                payment_reason: paymentReason,
-                call_status: 'NO_RESPONSE',
-                next_action: 'end_call',
-                requires_followup: true,
-              };
-              currentStage = 'COMPLETED';
-              requiresFollowup = true;
-              followUpReason = 'Customer did not respond.';
-              silenceTimerGeneration += 1;
-              void persistWorkflow(currentStage, response, true, CallOutcome.NO_RESPONSE)
-                .then(() => reply(response, true))
-                .catch((error: unknown) => {
-                  console.error(JSON.stringify({
-                    event: 'no_response_persistence_failed',
-                    callId,
-                    message: error instanceof Error ? error.message : 'unknown error',
-                  }));
-                  plivo.close(1011, 'Call outcome could not be saved');
-                });
-            }, silenceTimeoutMs);
-          }).catch(() => undefined);
+          : result.response;
+        let completed = result.completed;
+        if (!completed && unproductiveTurns >= MAX_UNPRODUCTIVE_TURNS) {
+          response = {
+            ...result.response,
+            speech_text: identityFarewell(context.language),
+            call_status: 'CONVERSATION_COMPLETED',
+            next_action: 'end_call',
+            requires_followup: true,
+          };
+          currentStage = 'COMPLETED';
+          requiresFollowup = true;
+          followUpReason = 'Unable to establish a payment plan after three unproductive turns.';
+          completed = true;
+        } else {
+          currentStage = result.stage;
+          promisedPaymentDate = result.promisedPaymentDate ?? promisedPaymentDate;
+          paymentReason = result.paymentReason;
+          requiresFollowup = result.requiresFollowup;
+          followUpReason = result.followUpReason;
+          paymentClaimedPaid = result.paymentClaimedPaid;
+        }
+        if (completed) {
+          endRequested = true;
+          callHangupReason = callHangupReason || response.call_status;
+        }
+        await persistWorkflow(currentStage, response, completed);
+        logTurn(response, fallbackUsed, llmTelemetry);
+        clearSilenceTimer();
+        await reply(response, completed, preparedAudio);
+        if (!completed && response.next_action === 'wait') {
+          armSilenceTimer(activityGeneration, currentStage);
         }
       };
 
-      const resetVadSpeech = () => {
-        vadSpeechSeen = false;
-        vadSpeechStartedAt = 0;
-        vadSpeechEndedAt = 0;
-      };
-
-      const handleTranscript = (text: string) => {
+      let clarificationAsked = false;
+      const handleTranscript = (
+        text: string,
+        confidence?: number,
+        languageCode?: string,
+        timestamp = new Date().toISOString(),
+        speechDurationMs?: number,
+      ) => {
         const normalizedText = text.trim().replace(/\s+/g, ' ').toLowerCase();
         const now = Date.now();
+        const dialogueStateBefore = currentStage;
+        console.info(JSON.stringify({
+          event: 'voice_stt_final',
+          callId,
+          text,
+          timestamp,
+          confidence: confidence ?? null,
+          languageCode: languageCode ?? null,
+          ttsPlaying: aiSpeaking,
+        }));
         if (
-          endRequested ||
-          currentStage === 'COMPLETED' ||
-          (normalizedText === lastProcessedTranscript && now - lastProcessedTranscriptAt < 1500)
+          endRequested
+          || currentStage === 'COMPLETED'
+          || aiSpeaking
+          || turnLocked
+          || (normalizedText === lastProcessedTranscript && now - lastProcessedTranscriptAt < 1500)
         ) {
-          resetVadSpeech();
           return;
         }
-        const vadSpeechDurationMs = vadSpeechEndedAt - vadSpeechStartedAt;
-        const nowForBargeIn = Date.now();
-        if (
-          !vadSpeechSeen
-          || vadSpeechDurationMs < 350
-          || (aiSpeaking && nowForBargeIn - aiSpeakingStartedAt < 700)
-        ) {
-          if (aiSpeaking && vadSpeechDurationMs >= 350) {
-            pendingCustomerSpeech.push({
-              text: text.slice(0, 1000),
-              durationMs: vadSpeechDurationMs,
-            });
-          }
-          resetVadSpeech();
-          return;
-        }
-        resetVadSpeech();
         speechActivityGeneration += 1;
         silenceTimerGeneration += 1;
         clearSilenceTimer();
+        if (
+          (speechDurationMs !== undefined && speechDurationMs < 350)
+          || !isTranscriptAcceptable(text, confidence, languageCode)
+        ) {
+          console.info(JSON.stringify({
+            event: 'voice_stt_filtered',
+            callId,
+            text,
+            timestamp,
+            confidence: confidence ?? null,
+            languageCode: languageCode ?? null,
+            reason: speechDurationMs !== undefined && speechDurationMs < 350
+              ? 'speech_too_short'
+              : 'low_confidence_short_or_wrong_language',
+          }));
+          unproductiveTurns = advanceUnproductiveTurns(unproductiveTurns, false);
+          if (clarificationAsked && unproductiveTurns < MAX_UNPRODUCTIVE_TURNS) return;
+          clarificationAsked = true;
+          const completed = unproductiveTurns >= MAX_UNPRODUCTIVE_TURNS;
+          const response: StructuredAiResponse = {
+            speech_text: completed ? identityFarewell(context.language) : unclearSpeech(context.language),
+            intent: 'UNCLEAR_RESPONSE',
+            payment_date: null,
+            payment_reason: paymentReason,
+            call_status: 'CONVERSATION_COMPLETED',
+            next_action: completed ? 'end_call' : 'wait',
+            requires_followup: completed,
+          };
+          if (completed) {
+            endRequested = true;
+            currentStage = 'COMPLETED';
+            callHangupReason = callHangupReason || response.call_status;
+            requiresFollowup = true;
+            followUpReason = 'Unable to understand the customer after three unproductive turns.';
+          }
+          console.info(JSON.stringify({
+            event: 'voice_turn',
+            callId,
+            timestamp,
+            sttText: text,
+            sttConfidence: confidence ?? null,
+            sttLanguageCode: languageCode ?? null,
+            sttTimestamp: timestamp,
+            ttsPlaying: aiSpeaking,
+            llmRequestId: null,
+            finishReason: null,
+            rawContentLength: 0,
+            fallbackUsed: false,
+            historyLength: conversationMessages.length,
+            dialogueStateBefore,
+            dialogueStateAfter: currentStage,
+            hangupReason: completed ? callHangupReason : null,
+          }));
+          turnLocked = true;
+          void persistWorkflow(currentStage, response, completed)
+            .then(async () => {
+              await reply(response, completed);
+              if (!completed) armSilenceTimer(speechActivityGeneration, currentStage);
+            })
+            .catch((error: unknown) => {
+              console.error(JSON.stringify({
+                event: 'voice_clarification_failed',
+                callId,
+                message: error instanceof Error ? error.message : 'unknown error',
+              }));
+              plivo.close(1011, 'Voice clarification failed');
+            })
+            .finally(() => {
+              turnLocked = false;
+            });
+          return;
+        }
+
+        clarificationAsked = false;
+        const customerText = text.slice(0, 1000);
         lastProcessedTranscript = normalizedText;
         lastProcessedTranscriptAt = now;
-        if (isOptOut(text)) {
-          generation += 1;
+        if (isOptOut(customerText)) {
+          endRequested = true;
+          currentStage = 'COMPLETED';
           if (streamSid && plivo.readyState === WebSocket.OPEN) {
             plivo.send(JSON.stringify({ event: 'clearAudio', streamId: streamSid }));
           }
@@ -922,7 +1560,11 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
               data: { outcome: 'OPTED_OUT' },
             }),
           ]).catch((error: unknown) => {
-            console.error(JSON.stringify({ event: 'call_opt_out_persistence_failed', callId, message: error instanceof Error ? error.message : 'unknown error' }));
+            console.error(JSON.stringify({
+              event: 'call_opt_out_persistence_failed',
+              callId,
+              message: error instanceof Error ? error.message : 'unknown error',
+            }));
             plivo.close(1011, 'Opt-out could not be saved');
           });
           const response: StructuredAiResponse = {
@@ -934,68 +1576,94 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
             next_action: 'end_call',
             requires_followup: false,
           };
-
-          currentStage = 'COMPLETED';
-          void persistWorkflow(currentStage, response, true).then(() => reply(response, true));
+          callHangupReason = callHangupReason || response.call_status;
+          turnLocked = true;
+          void persistWorkflow(currentStage, response, true)
+            .then(() => reply(response, true))
+            .catch((error: unknown) => {
+              console.error(JSON.stringify({
+                event: 'call_opt_out_hangup_failed',
+                callId,
+                message: error instanceof Error ? error.message : 'unknown error',
+              }));
+              plivo.close(1011, 'Opt-out farewell failed');
+            })
+            .finally(() => {
+              turnLocked = false;
+            });
           return;
         }
 
-        conversationMessages.push({ role: 'user', content: text.slice(0, 1000) });
-        replyQueue = replyQueue.then(async () => {
-          await requestReply(text.slice(0, 1000));
-        });
-        void replyQueue.catch((error: unknown) => {
-          console.error(JSON.stringify({ event: 'voice_reply_failed', callId, message: error instanceof Error ? error.message : 'unknown error' }));
-          plivo.close(1011, 'Voice response failed');
-        });
+        conversationMessages.push({ role: 'user', content: customerText });
+        turnLocked = true;
+        void requestReply(customerText, undefined, undefined, undefined, {
+          confidence,
+          languageCode,
+          timestamp,
+        })
+          .catch((error: unknown) => {
+            console.error(JSON.stringify({
+              event: 'voice_reply_failed',
+              callId,
+              message: error instanceof Error ? error.message : 'unknown error',
+            }));
+            plivo.close(1011, 'Voice response failed');
+          })
+          .finally(() => {
+            turnLocked = false;
+          });
       };
 
-      processPendingCustomerSpeech = () => {
-        const pending = pendingCustomerSpeech.splice(0);
-        for (const item of pending) {
-          const endedAt = Date.now();
-          vadSpeechSeen = true;
-          vadSpeechStartedAt = endedAt - item.durationMs;
-          vadSpeechEndedAt = endedAt;
-          handleTranscript(item.text);
-        }
-      };
+      const transcriptBuffer = new TranscriptTurnBuffer((text) => {
+        const confidence = pendingTranscriptConfidence;
+        const languageCode = pendingTranscriptLanguage;
+        const timestamp = pendingTranscriptTimestamp || new Date().toISOString();
+        const speechDurationMs = vadSpeechSeen && vadSpeechEndedAt > vadSpeechStartedAt
+          ? vadSpeechEndedAt - vadSpeechStartedAt
+          : undefined;
+        pendingTranscriptConfidence = undefined;
+        pendingTranscriptLanguage = undefined;
+        pendingTranscriptTimestamp = '';
+        vadSpeechSeen = false;
+        vadSpeechStartedAt = 0;
+        vadSpeechEndedAt = 0;
+        handleTranscript(text, confidence, languageCode, timestamp, speechDurationMs);
+      });
 
       const greetWhenReady = () => {
         if (hasGreeted || !hasStarted || sarvam.readyState !== WebSocket.OPEN) return;
         hasGreeted = true;
-        if (context.preparedGreeting) {
-          const response: StructuredAiResponse = {
-            speech_text: context.preparedGreeting.text,
-            intent: 'GREETING',
-            payment_date: null,
-            payment_reason: null,
-            call_status: 'CONVERSATION_COMPLETED',
-            next_action: 'wait',
-            requires_followup: false,
-          };
-          void requestReply(
-            '',
-            'GREETING',
-            response,
-            Buffer.from(context.preparedGreeting.audioBase64, 'base64'),
-          ).catch((error: unknown) => {
-            console.error(JSON.stringify({ event: 'prepared_voice_greeting_failed', callId, message: error instanceof Error ? error.message : 'unknown error' }));
-            plivo.close(1011, 'Voice greeting failed');
-          });
-          return;
-        }
-        void requestReply('Begin the call now with a short, natural introduction.', 'GREETING').catch((error: unknown) => {
-          console.error(JSON.stringify({ event: 'voice_greeting_failed', callId, message: error instanceof Error ? error.message : 'unknown error' }));
+        const speechText = context.preparedGreeting?.text ?? identityGreeting(context);
+        const response: StructuredAiResponse = {
+          speech_text: speechText,
+          intent: 'GREETING',
+          payment_date: null,
+          payment_reason: null,
+          call_status: 'CONVERSATION_COMPLETED',
+          next_action: 'wait',
+          requires_followup: false,
+        };
+        const preparedAudio = context.preparedGreeting
+          ? Buffer.from(context.preparedGreeting.audioBase64, 'base64')
+          : undefined;
+        void requestReply('', 'GREETING', response, preparedAudio).catch((error: unknown) => {
+          console.error(JSON.stringify({
+            event: 'voice_greeting_failed',
+            callId,
+            message: error instanceof Error ? error.message : 'unknown error',
+          }));
           plivo.close(1011, 'Voice greeting failed');
         });
       };
 
+      let persistAudioDump = async () => {};
       const finalizeCall = async (
         fallbackOutcome?: Parameters<typeof finalizeCallOutcome>[1]['fallbackOutcome'],
       ) => {
         if (!finalizePromise) {
-          finalizePromise = replyQueue.catch(() => undefined).then(() => finalizeCallOutcome(prisma, {
+          finalizePromise = replyQueue.catch(() => undefined).then(async () => {
+            await persistAudioDump();
+            return finalizeCallOutcome(prisma, {
               callId,
               tenantId: context.tenantId,
               customerId: context.customerId,
@@ -1009,7 +1677,8 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
                 requiresFollowup,
                 followUpReason,
               },
-            })).catch((error: unknown) => {
+            });
+          }).catch((error: unknown) => {
             console.error(JSON.stringify({
               event: 'call_outcome_persistence_failed',
               callId,
@@ -1020,18 +1689,86 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         return finalizePromise;
       };
 
-      sarvam.on('open', () => {
-        for (const wavAudio of audioQueue.splice(0)) {
-          sarvam.transcribe({
-            audio: wavAudio,
-            sample_rate: SARVAM_STT_SAMPLE_RATE,
-            encoding: 'audio/wav',
-          });
+      let providerFailureHandled = false;
+      let callHangupReason = '';
+      let finalFallbackOutcome: Parameters<typeof finalizeCallOutcome>[1]['fallbackOutcome'];
+      const saveAudioDump = async () => {
+        if (process.env.SARVAM_STT_DUMP_AUDIO !== 'true' || audioDump.length === 0) return;
+        const directory = path.resolve(process.env.SARVAM_STT_AUDIO_DUMP_DIR ?? 'audio-dumps');
+        await mkdir(directory, { recursive: true });
+        const safeCallId = callId.replace(/[^a-zA-Z0-9_-]/g, '_');
+        const filePath = path.join(directory, `${safeCallId}.wav`);
+        await writeFile(
+          filePath,
+          pcm16ToWav(Buffer.concat(audioDump), SARVAM_STT_SAMPLE_RATE),
+        );
+        console.info(JSON.stringify({ event: 'stt_audio_dump_written', callId, filePath }));
+      };
+      persistAudioDump = saveAudioDump;
+      const failProvider = async (reason: string, message: string) => {
+        if (providerFailureHandled || endRequested) return;
+        providerFailureHandled = true;
+        endRequested = true;
+        turnLocked = true;
+        currentStage = 'COMPLETED';
+        callHangupReason = `provider_failure:${reason}`;
+        finalFallbackOutcome = 'PROVIDER_FAILED';
+        clearSilenceTimer();
+        transcriptBuffer.clear();
+        console.error(JSON.stringify({
+          event: 'sarvam_provider_failure',
+          callId,
+          reason,
+          message,
+        }));
+        const response: StructuredAiResponse = {
+          speech_text: providerFailureApology(context.language),
+          intent: 'UNCLEAR_RESPONSE',
+          payment_date: null,
+          payment_reason: paymentReason,
+          call_status: 'CALL_DISCONNECTED',
+          next_action: 'end_call',
+          requires_followup: true,
+        };
+        requiresFollowup = true;
+        followUpReason = 'Speech provider failed during the call.';
+        try {
+          await persistWorkflow(currentStage, response, true, CallOutcome.PROVIDER_FAILED);
+          await reply(response, true);
+        } catch (error) {
+          console.error(JSON.stringify({
+            event: 'provider_failure_apology_failed',
+            callId,
+            message: error instanceof Error ? error.message : 'unknown error',
+          }));
+          if (plivo.readyState === WebSocket.OPEN) {
+            plivo.close(1011, 'Speech provider failed');
+          }
+        }
+      };
+
+      const sendAudioToStt = (pcm16k: Buffer) => {
+        if (process.env.SARVAM_STT_DUMP_AUDIO === 'true') audioDump.push(Buffer.from(pcm16k));
+        const wavAudio = pcm16ToWav(pcm16k, SARVAM_STT_SAMPLE_RATE).toString('base64');
+        const pcmAudio = pcm16k.toString('base64');
+        if (sarvam.readyState === WebSocket.OPEN) {
+          sarvam.transcribe(wavAudio, pcmAudio);
+        } else if (audioQueue.length < 20) {
+          audioQueue.push({ wavAudio, pcmAudio });
+        } else {
+          console.error(JSON.stringify({ event: 'sarvam_audio_queue_full', callId }));
+          plivo.close(1013, 'Speech recognition is overloaded');
+        }
+      };
+
+      sarvam.onOpen(() => {
+        for (const audio of audioQueue.splice(0)) {
+          sarvam.transcribe(audio.wavAudio, audio.pcmAudio);
         }
         greetWhenReady();
       });
 
-      sarvam.on('message', (event) => {
+      sarvam.onMessage((event) => {
         const data = event.data;
         if (
           event.type === 'events'
@@ -1049,20 +1786,33 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           && data.signal_type === 'END_SPEECH'
         ) {
           vadSpeechEndedAt = Date.now();
+          transcriptBuffer.flush();
         } else if (
           event.type === 'data'
           && data
           && 'transcript' in data
+          && typeof data.transcript === 'string'
           && data.transcript.trim()
         ) {
-          speechActivityGeneration += 1;
-          silenceTimerGeneration += 1;
-          clearSilenceTimer();
-          generation += 1;
-          if (streamSid && plivo.readyState === WebSocket.OPEN) {
-            plivo.send(JSON.stringify({ event: 'clearAudio', streamId: streamSid }));
+          if (aiSpeaking || turnLocked || endRequested) {
+            transcriptBuffer.clear();
+            console.info(JSON.stringify({
+              event: 'voice_stt_ignored',
+              callId,
+              timestamp: new Date().toISOString(),
+              ttsPlaying: aiSpeaking,
+              reason: endRequested ? 'call_ending' : 'ai_busy',
+            }));
+            return;
           }
-          handleTranscript(data.transcript.trim());
+          if (data.confidence !== undefined) {
+            pendingTranscriptConfidence = pendingTranscriptConfidence === undefined
+              ? data.confidence
+              : Math.min(pendingTranscriptConfidence, data.confidence);
+          }
+          pendingTranscriptLanguage = data.language_code ?? pendingTranscriptLanguage;
+          pendingTranscriptTimestamp = pendingTranscriptTimestamp || new Date().toISOString();
+          transcriptBuffer.add(data.transcript.trim());
         } else if (
           event.type === 'error'
           && data
@@ -1072,20 +1822,24 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           console.error(JSON.stringify({
             event: 'sarvam_stream_error',
             callId,
-            code: data.code,
-            message: data.error,
+            code: data.code ?? 'unknown',
+            message: data.error ?? 'unknown error',
           }));
-          plivo.close(1011, 'Speech recognition failed');
+          void failProvider(
+            data.code ?? 'unknown',
+            data.error ?? 'unknown error',
+          );
         }
       });
 
-      sarvam.on('error', (error) => {
-        console.error(JSON.stringify({ event: 'sarvam_stream_connection_failed', callId, message: error.message }));
-        plivo.close(1011, 'Speech recognition connection failed');
+      sarvam.onError((error) => {
+        void failProvider('socket_error', error.message);
       });
 
-      sarvam.on('close', () => {
-        if (plivo.readyState === WebSocket.OPEN) plivo.close(1011, 'Speech recognition disconnected');
+      sarvam.onClose((code, reason) => {
+        if (!endRequested && plivo.readyState === WebSocket.OPEN) {
+          void failProvider(`socket_close_${code}`, reason);
+        }
       });
 
       plivo.on('message', (raw) => {
@@ -1107,32 +1861,17 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           hasStarted = true;
           greetWhenReady();
         } else if (event.event === 'media' && event.media?.payload) {
-          if (sarvam.readyState === WebSocket.OPEN) {
-            const mulaw = Buffer.from(event.media.payload, 'base64');
-            const pcm8k = mulawToPcm(mulaw);
-            const pcm16k = resamplePcm16(
-              pcm8k,
-              PLIVO_SAMPLE_RATE,
-              SARVAM_STT_SAMPLE_RATE,
-            );
-            sarvam.transcribe({
-              audio: pcm16ToWav(pcm16k, SARVAM_STT_SAMPLE_RATE).toString('base64'),
-              sample_rate: SARVAM_STT_SAMPLE_RATE,
-              encoding: 'audio/wav',
-            });
-          } else if (audioQueue.length < 20) {
-            const pcm8k = mulawToPcm(Buffer.from(event.media.payload, 'base64'));
-            const pcm16k = resamplePcm16(
-              pcm8k,
-              PLIVO_SAMPLE_RATE,
-              SARVAM_STT_SAMPLE_RATE,
-            );
-            audioQueue.push(pcm16ToWav(pcm16k, SARVAM_STT_SAMPLE_RATE).toString('base64'));
-          } else {
-            console.error(JSON.stringify({ event: 'sarvam_audio_queue_full', callId }));
-            plivo.close(1013, 'Speech recognition is overloaded');
-          }
+          const mulaw = Buffer.from(event.media.payload, 'base64');
+          const pcm8k = mulawToPcm(mulaw);
+          const pcm16k = resamplePcm16(
+            pcm8k,
+            PLIVO_SAMPLE_RATE,
+            SARVAM_STT_SAMPLE_RATE,
+          );
+          sendAudioToStt(pcm16k);
         } else if (event.event === 'stop') {
+          callHangupReason = callHangupReason || 'plivo_stream_stop';
+          transcriptBuffer.flush();
           if (sarvam.readyState === WebSocket.OPEN) {
             sarvam.flush();
           }
@@ -1141,15 +1880,42 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         }
       });
 
-      plivo.on('close', () => {
+      plivo.on('close', (code, reason) => {
+        clearSilenceTimer();
+        transcriptBuffer.clear();
+        if (!callHangupReason) {
+          callHangupReason = currentStage === 'COMPLETED'
+            ? 'dialogue_completed'
+            : 'plivo_stream_closed';
+        }
+        console.info(JSON.stringify({
+          event: 'call_hangup_reason',
+          callId,
+          reason: callHangupReason,
+          socketCode: code,
+          socketReason: reason.toString(),
+        }));
         sarvam.close();
-        void finalizeCall(currentStage === 'COMPLETED' ? undefined : CallOutcome.CALL_DISCONNECTED);
+        void finalizeCall(
+          finalFallbackOutcome
+            ?? (currentStage === 'COMPLETED' ? undefined : CallOutcome.CALL_DISCONNECTED),
+        );
         void redis.del(`agent-call:${callId}`);
       });
       plivo.on('error', (error) => {
         console.error(JSON.stringify({ event: 'plivo_stream_error', callId, message: error.message }));
+        callHangupReason = 'plivo_stream_error';
+        finalFallbackOutcome = 'PROVIDER_FAILED';
         sarvam.close();
-        void finalizeCall('PROVIDER_FAILED');
+        void hangupPlivoCall(prisma, callId, context.tenantId, callHangupReason)
+          .catch((hangupError: unknown) => {
+            console.error(JSON.stringify({
+              event: 'plivo_api_hangup_failed',
+              callId,
+              message: hangupError instanceof Error ? hangupError.message : 'unknown error',
+            }));
+          })
+          .finally(() => void finalizeCall('PROVIDER_FAILED'));
       });
     }).catch((error: unknown) => {
       console.error(JSON.stringify({ event: 'agent_call_context_failed', callId, message: error instanceof Error ? error.message : 'unknown error' }));

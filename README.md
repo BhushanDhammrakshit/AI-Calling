@@ -53,6 +53,10 @@ Plivo must be able to reach both public endpoints: `AGENTSTREAM_PUBLIC_URL` must
 
 Campaigns can be started manually 24 hours a day. Call recording is disabled; audio is streamed for live conversation and the conversation transcript and AI summary are persisted. The app enforces its own recorded-consent and opt-out flags, but does not check telecom DND registries or verify provider/regulatory registrations. Confirm the applicable consent, DND, telecom, and privacy requirements before making real calls.
 
+### Render AgentStream
+
+Deploy the root `render.yaml` blueprint as a **Web Service**. It builds `apps/worker/Dockerfile` and uses Render's `PORT`; set `AGENTSTREAM_PUBLIC_URL` to the resulting public `wss://<service>.onrender.com/agent` URL. Configure `DATABASE_URL`, a reachable managed `REDIS_URL` (never localhost), `API_PUBLIC_URL`, `AGENTSTREAM_SECRET`, the three `PLIVO_*` values, and `SARVAM_API_KEY` in Render's environment. Apply pending database migrations (including `20261216100000_add_tenant_stt_language`) before deploying. Keep `SARVAM_STT_MODE=legacy` when realtime STT access is unavailable; set it to `realtime` only for an account authorized for that endpoint. Choose `auto`, `mr-IN`, `hi-IN`, or `en-IN` per tenant under Business Profile → Speech recognition language. Leave `SARVAM_STT_DUMP_AUDIO=false` except for temporary audio debugging.
+
 ## Environment variables
 
 | Variable | Purpose |
@@ -73,6 +77,11 @@ Campaigns can be started manually 24 hours a day. Call recording is disabled; au
 | `PLIVO_CALLBACK_SECRET` | Random secret used to sign Plivo callback URLs |
 | `AGENTSTREAM_PUBLIC_URL`, `AGENTSTREAM_SECRET` | Public AgentStream WSS endpoint and signing secret |
 | `SARVAM_API_KEY` | Sarvam subscription key for live speech and chat |
+| `SARVAM_STT_MODE` | `legacy` or `realtime`; defaults to `legacy` |
+| `SARVAM_STT_LANGUAGE_CODE` | Fallback STT language (`auto`, `unknown`, `mr-IN`, etc.); tenant profile setting takes precedence |
+| `SARVAM_STT_DUMP_AUDIO` | Set to `true` to save decoded 16 kHz PCM as per-call WAV files |
+| `SARVAM_STT_AUDIO_DUMP_DIR` | Optional directory for STT WAV debug files |
+| `SARVAM_CHAT_MAX_TOKENS` | Sarvam chat output-token limit; defaults to `1200` |
 | `CALL_SILENCE_TIMEOUT_MS` | Customer silence timeout in milliseconds (bounded to 5–10 seconds; defaults to 8 seconds) |
 
 Never commit `.env` or real credentials. Production deployments should use Azure Key Vault.

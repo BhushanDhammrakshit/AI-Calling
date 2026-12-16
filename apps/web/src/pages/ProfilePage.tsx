@@ -8,6 +8,7 @@ interface Profile {
   businessType: string;
   country: string;
   preferredLanguage: string;
+  sttLanguageCode: string;
   ownerName: string;
   ownerEmail: string;
   ownerMobile: string;
@@ -22,6 +23,7 @@ export default function ProfilePage() {
     businessType: '',
     country: '',
     preferredLanguage: 'English',
+    sttLanguageCode: 'auto',
     ownerName: '',
     ownerEmail: '',
     ownerMobile: '',
@@ -89,6 +91,14 @@ export default function ProfilePage() {
               <label className="text-sm font-medium text-slate-700">Preferred language <span className="text-red-600">*</span>
                 <select className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2" required value={form.preferredLanguage} onChange={(event) => update('preferredLanguage', event.target.value)}>
                   {languages.map((language) => <option key={language}>{language}</option>)}
+                </select>
+              </label>
+              <label className="text-sm font-medium text-slate-700">Speech recognition language <span className="text-red-600">*</span>
+                <select className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2" required value={form.sttLanguageCode} onChange={(event) => update('sttLanguageCode', event.target.value)}>
+                  <option value="auto">Auto-detect mixed languages</option>
+                  <option value="mr-IN">Marathi</option>
+                  <option value="hi-IN">Hindi</option>
+                  <option value="en-IN">English</option>
                 </select>
               </label>
             </div>

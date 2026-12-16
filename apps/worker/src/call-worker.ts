@@ -21,6 +21,7 @@ export interface CallJobData {
 }
 
 export interface AgentCallContext extends CallJobData {
+  tenantSttLanguageCode?: string;
   preparedGreeting?: {
     text: string;
     audioBase64: string;
@@ -29,16 +30,15 @@ export interface AgentCallContext extends CallJobData {
 
 export function buildGreetingText(context: Pick<CallJobData, 'customerName' | 'businessName' | 'language'>): string {
   const firstName = context.customerName.trim().split(/\s+/)[0] || 'there';
-  const businessName = context.businessName.trim();
   const greetings: Record<string, string> = {
-    Hindi: `नमस्ते ${firstName} जी, ${businessName} की ओर से कॉल है। क्या अभी बात करना ठीक रहेगा?`,
-    Marathi: `नमस्कार ${firstName}जी, ${businessName} कडून कॉल आहे. आत्ता बोलायला ठीक आहे का?`,
-    English: `Hello ${firstName}, this is a call from ${businessName}. Is now a good time to talk?`,
-    Gujarati: `નમસ્તે ${firstName}જી, ${businessName} તરફથી ફોન છે. શું અત્યારે વાત કરવી અનુકૂળ છે?`,
-    Tamil: `வணக்கம் ${firstName}, ${businessName} சார்பாக அழைக்கிறோம். இப்போது பேசலாமா?`,
-    Telugu: `నమస్కారం ${firstName}, ${businessName} తరఫున కాల్ చేస్తున్నాం. ఇప్పుడు మాట్లాడవచ్చా?`,
-    Kannada: `ನಮಸ್ಕಾರ ${firstName}, ${businessName} ಪರವಾಗಿ ಕರೆ ಮಾಡುತ್ತಿದ್ದೇವೆ. ಈಗ ಮಾತನಾಡಲು ಸಮಯ ಇದೆಯೇ?`,
-    Bengali: `নমস্কার ${firstName}, ${businessName} থেকে ফোন করছি। এখন কথা বলা কি সুবিধাজনক?`,
+    Hindi: `नमस्ते ${firstName} जी, क्या मैं ${firstName} जी से बात कर रहा हूँ?`,
+    Marathi: `नमस्कार ${firstName}जी, मी ${firstName}जींशी बोलत आहे का?`,
+    English: `Hello ${firstName}, am I speaking with ${firstName}?`,
+    Gujarati: `નમસ્તે ${firstName}જી, શું હું ${firstName}જી સાથે વાત કરું છું?`,
+    Tamil: `வணக்கம் ${firstName}, நான் ${firstName} அவர்களிடம் பேசுகிறேனா?`,
+    Telugu: `నమస్కారం ${firstName}, నేను ${firstName} గారితో మాట్లాడుతున్నానా?`,
+    Kannada: `ನಮಸ್ಕಾರ ${firstName}, ನಾನು ${firstName} ಅವರೊಂದಿಗೆ ಮಾತನಾಡುತ್ತಿದ್ದೇನೆಯೇ?`,
+    Bengali: `নমস্কার ${firstName}, আমি কি ${firstName}-এর সঙ্গে কথা বলছি?`,
   };
   return greetings[context.language] ?? greetings.Hindi;
 }
@@ -113,7 +113,7 @@ async function placeCall(job: Job<CallJobData>, prisma: PrismaClient, redis: IOR
   const data = job.data;
   const call = await prisma.call.findFirst({
     where: { id: data.callId, tenantId: data.tenantId },
-    include: { customer: true, campaign: true },
+    include: { customer: true, campaign: true, tenant: true },
   });
   if (!call) throw new Error('Call record is missing');
   if (call.status !== CallStatus.QUEUED) return;
@@ -136,6 +136,7 @@ async function placeCall(job: Job<CallJobData>, prisma: PrismaClient, redis: IOR
 
   const context: AgentCallContext = {
     ...data,
+    tenantSttLanguageCode: call.tenant.sttLanguageCode,
     customerName: call.customer.customerName,
     mobileNumber: call.customer.mobileNumber,
     language: call.campaign.language,

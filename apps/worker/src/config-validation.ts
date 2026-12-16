@@ -22,6 +22,7 @@ export function validateWorkerEnvironment(): void {
     'API_PUBLIC_URL',
     'AGENTSTREAM_PUBLIC_URL',
     'AGENTSTREAM_SECRET',
+    'REDIS_URL',
     'PLIVO_AUTH_ID',
     'PLIVO_AUTH_TOKEN',
     'PLIVO_CALLER_ID',
@@ -31,6 +32,21 @@ export function validateWorkerEnvironment(): void {
   }
   validateUrl('API_PUBLIC_URL', 'https:');
   validateUrl('AGENTSTREAM_PUBLIC_URL', 'wss:');
+  let redisUrl: URL;
+  try {
+    redisUrl = new URL(requireEnv('REDIS_URL'));
+  } catch {
+    throw new Error('REDIS_URL must be a valid Redis URL');
+  }
+  if (!['redis:', 'rediss:'].includes(redisUrl.protocol)) {
+    throw new Error('REDIS_URL must use redis:// or rediss://');
+  }
+  if (
+    process.env.NODE_ENV === 'production'
+    && ['localhost', '127.0.0.1', '::1', '[::1]'].includes(redisUrl.hostname)
+  ) {
+    throw new Error('REDIS_URL must point to a reachable managed Redis service in production, not localhost');
+  }
   if ((process.env.AGENTSTREAM_SECRET?.length ?? 0) < 32) {
     throw new Error('AGENTSTREAM_SECRET must contain at least 32 characters');
   }
@@ -38,9 +54,23 @@ export function validateWorkerEnvironment(): void {
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error('PORT or AGENTSTREAM_PORT must be an integer between 1 and 65535');
   }
+  const sttMode = process.env.SARVAM_STT_MODE ?? 'legacy';
+  if (sttMode !== 'realtime' && sttMode !== 'legacy') {
+    throw new Error('SARVAM_STT_MODE must be realtime or legacy');
+  }
   const sttModel = process.env.SARVAM_STT_MODEL ?? 'saaras:v4';
-  if (sttModel !== 'saaras:v4' && sttModel !== 'saaras:v3') {
-    throw new Error('SARVAM_STT_MODEL must be saaras:v4 or saaras:v3');
+  const allowedSttModels = sttMode === 'realtime'
+    ? ['saaras:v4', 'saaras:v3-realtime']
+    : ['saaras:v4', 'saaras:v3'];
+  if (!allowedSttModels.includes(sttModel)) {
+    throw new Error(`SARVAM_STT_MODEL must be ${allowedSttModels.join(' or ')} for ${sttMode} STT`);
+  }
+  const sttLanguageCode = process.env.SARVAM_STT_LANGUAGE_CODE;
+  if (
+    sttLanguageCode
+    && !['auto', 'unknown', 'en-IN', 'hi-IN', 'mr-IN', 'gu-IN', 'ta-IN', 'te-IN', 'kn-IN', 'bn-IN'].includes(sttLanguageCode)
+  ) {
+    throw new Error('SARVAM_STT_LANGUAGE_CODE must be auto, unknown, or a supported Indian language code');
   }
   const ttsModel = process.env.SARVAM_TTS_MODEL ?? 'bulbul:v4-flash';
   if (ttsModel !== 'bulbul:v4-flash' && ttsModel !== 'bulbul:v3') {

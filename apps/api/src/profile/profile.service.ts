@@ -20,6 +20,7 @@ export class ProfileService {
       businessType: tenant.businessType,
       country: tenant.country,
       preferredLanguage: tenant.preferredLanguage,
+      sttLanguageCode: tenant.sttLanguageCode,
       ownerName: user.name,
       ownerEmail: user.email,
       ownerMobile: user.mobileNumber ?? '',
@@ -47,6 +48,7 @@ export class ProfileService {
           businessType: dto.businessType.trim(),
           country: dto.country.trim(),
           preferredLanguage: dto.preferredLanguage,
+          sttLanguageCode: dto.sttLanguageCode,
         },
       }),
       this.prisma.user.update({

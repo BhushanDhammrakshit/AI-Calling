@@ -1,0 +1,175 @@
+import {
+  applyConversationTurn,
+  resolvePaymentDate,
+  StructuredAiResponse,
+} from '@ai-calling/payment-workflow';
+import {
+  fallbackStructuredResponse,
+  generateReply,
+} from '../../worker/src/agent-stream';
+import {
+  advanceUnproductiveTurns,
+  classifyIdentityResponse,
+  finishCallAfterSpeech,
+  isTranscriptAcceptable,
+  MAX_UNPRODUCTIVE_TURNS,
+  mergeTranscriptFragments,
+  TranscriptTurnBuffer,
+  TRANSCRIPT_DEBOUNCE_MS,
+} from '../../worker/src/voice-dialogue';
+
+const callDate = new Date('2026-12-16T12:00:00.000Z');
+
+describe('AgentStream transcript turns', () => {
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('merges STT fragments and flushes once after the debounce window', () => {
+    jest.useFakeTimers();
+    const utterances: string[] = [];
+    const buffer = new TranscriptTurnBuffer((text) => utterances.push(text));
+
+    buffer.add('I have problems at home');
+    buffer.add('I have problems at home, I need time');
+    jest.advanceTimersByTime(TRANSCRIPT_DEBOUNCE_MS - 1);
+    expect(utterances).toEqual([]);
+    jest.advanceTimersByTime(1);
+
+    expect(utterances).toEqual(['I have problems at home, I need time']);
+    expect(mergeTranscriptFragments('4-5', 'months')).toBe('4-5 months');
+  });
+
+  it('filters low-confidence and unsupported-language transcripts but keeps short answers', () => {
+    expect(isTranscriptAcceptable('background noise', 0.2, 'hi-IN')).toBe(false);
+    expect(isTranscriptAcceptable('some English phrase', 0.9, 'fr-FR')).toBe(false);
+    expect(isTranscriptAcceptable('yes', 0.9, 'en-IN')).toBe(true);
+  });
+
+  it('classifies identity confirmations and caller questions', () => {
+    expect(classifyIdentityResponse('Yes, speaking')).toBe('affirmative');
+    expect(classifyIdentityResponse('Who is calling?')).toBe('question');
+  });
+});
+
+describe('Sarvam chat output recovery', () => {
+  const originalApiKey = process.env.SARVAM_API_KEY;
+
+  beforeEach(() => {
+    process.env.SARVAM_API_KEY = 'test-subscription-key';
+  });
+
+  afterEach(() => {
+    if (originalApiKey === undefined) delete process.env.SARVAM_API_KEY;
+    else process.env.SARVAM_API_KEY = originalApiKey;
+    jest.restoreAllMocks();
+  });
+
+  function chatResponse(content: string, reasoningContent = ''): Response {
+    return new Response(JSON.stringify({
+      id: 'sarvam-request-id',
+      choices: [{
+        finish_reason: 'length',
+        message: { content, reasoning_content: reasoningContent },
+      }],
+    }), {
+      status: 200,
+      headers: { 'x-request-id': 'sarvam-request-id' },
+    });
+  }
+
+  it('retries once when content is empty and never uses reasoning as speech', async () => {
+    const fetchMock = jest.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(chatResponse('\n', 'private reasoning'))
+      .mockResolvedValueOnce(chatResponse(JSON.stringify({
+        speech_text: 'I understand. When can you pay?',
+        intent: 'PAYMENT_DELAY_REASON',
+        payment_date: null,
+        payment_reason: 'Needs more time',
+        call_status: 'CONVERSATION_COMPLETED',
+        next_action: 'wait',
+        requires_followup: false,
+      })));
+
+    const result = await generateReply(
+      [{ role: 'user', content: 'I need time' }],
+      'call-test',
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(result?.speech_text).toBe('I understand. When can you pay?');
+    expect(result?.speech_text).not.toContain('private reasoning');
+  });
+
+  it('returns a clarification fallback after both attempts have empty content', async () => {
+    const fetchMock = jest.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(chatResponse('\n'))
+      .mockResolvedValueOnce(chatResponse(''));
+
+    const result = await generateReply(
+      [{ role: 'user', content: 'I need time' }],
+      'call-test',
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(result).toBeNull();
+    expect(fallbackStructuredResponse({ language: 'English' }).speech_text)
+      .toBe("I couldn't hear you clearly, could you say that again?");
+  });
+});
+
+describe('Payment promise parsing and turn limits', () => {
+  it('records a range such as 4-5 months using the latest promised month', () => {
+    expect(resolvePaymentDate('I can pay in 4-5 months', callDate, 'UTC', 30)).toEqual({
+      date: '2027-05-16',
+      ambiguous: false,
+      inPast: false,
+      exceedsLimit: true,
+    });
+  });
+
+  it('recognizes next month and treats inability to pay as a reason, not a date', () => {
+    expect(resolvePaymentDate('next month', callDate, 'UTC', 60).date).toBe('2027-01-16');
+    expect(resolvePaymentDate("can't pay now", callDate, 'UTC', 60).date).toBeNull();
+
+    const refusal: StructuredAiResponse = {
+      speech_text: 'I understand. When might payment be possible?',
+      intent: 'PAYMENT_REFUSAL',
+      payment_date: null,
+      payment_reason: null,
+      call_status: 'CUSTOMER_REFUSED',
+      next_action: 'wait',
+      requires_followup: false,
+    };
+    expect(applyConversationTurn(
+      'PAYMENT_REMINDER',
+      "I can't pay now",
+      refusal,
+      callDate,
+      'UTC',
+      60,
+      null,
+    ).stage).toBe('COLLECTING_REASON');
+  });
+
+  it('ends after three unproductive turns and resets after a productive answer', () => {
+    let turns = 0;
+    turns = advanceUnproductiveTurns(turns, false);
+    turns = advanceUnproductiveTurns(turns, false);
+    expect(advanceUnproductiveTurns(turns, false)).toBe(MAX_UNPRODUCTIVE_TURNS);
+    expect(advanceUnproductiveTurns(turns, true)).toBe(0);
+  });
+});
+
+describe('Call completion ordering', () => {
+  it('waits for goodbye playback, requests provider hangup, then closes sockets', async () => {
+    const order: string[] = [];
+    await finishCallAfterSpeech(
+      async () => { order.push('goodbye-played'); },
+      async () => { order.push('plivo-hangup'); },
+      () => { order.push('sockets-closed'); },
+    );
+
+    expect(order).toEqual(['goodbye-played', 'plivo-hangup', 'sockets-closed']);
+  });
+});

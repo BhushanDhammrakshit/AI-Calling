@@ -100,6 +100,7 @@ model Tenant {
   businessType      String              @default("Other")
   country           String              @default("India")
   preferredLanguage String              @default("English")
+  sttLanguageCode   String              @default("auto")
   status            TenantStatus        @default(ACTIVE)
   createdAt         DateTime            @default(now())
   updatedAt         DateTime            @updatedAt

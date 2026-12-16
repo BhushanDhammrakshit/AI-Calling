@@ -1,0 +1,35 @@
+services:
+  - type: web
+    name: promiseline-agentstream
+    runtime: docker
+    dockerfilePath: ./apps/worker/Dockerfile
+    dockerContext: .
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: API_PUBLIC_URL
+        sync: false
+      - key: AGENTSTREAM_PUBLIC_URL
+        sync: false
+      - key: AGENTSTREAM_SECRET
+        sync: false
+      - key: PLIVO_AUTH_ID
+        sync: false
+      - key: PLIVO_AUTH_TOKEN
+        sync: false
+      - key: PLIVO_CALLER_ID
+        sync: false
+      - key: SARVAM_API_KEY
+        sync: false
+      - key: SARVAM_STT_MODE
+        value: legacy
+      - key: SARVAM_STT_LANGUAGE_CODE
+        value: auto
+      - key: SARVAM_STT_DUMP_AUDIO
+        value: "false"
+      - key: SARVAM_CHAT_MAX_TOKENS
+        value: "1200"

@@ -1,6 +1,7 @@
 import { IsEmail, IsIn, IsString, MaxLength } from 'class-validator';
 
 const languages = ['Hindi', 'Marathi', 'English', 'Gujarati', 'Tamil', 'Telugu', 'Kannada', 'Bengali'];
+const sttLanguageCodes = ['auto', 'mr-IN', 'hi-IN', 'en-IN'];
 
 export class UpdateProfileDto {
   @IsString()
@@ -17,6 +18,9 @@ export class UpdateProfileDto {
 
   @IsIn(languages)
   preferredLanguage!: string;
+
+  @IsIn(sttLanguageCodes)
+  sttLanguageCode!: string;
 
   @IsString()
   @MaxLength(100)
