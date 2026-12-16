@@ -3,16 +3,15 @@ import {
   StructuredAiResponse,
 } from '@ai-calling/payment-workflow';
 import {
-  classifyIdentityResponse,
+  buildCallOpeningText,
   isTranscriptAcceptable,
   mergeTranscriptFragments,
 } from './voice-dialogue';
 
 const callDate = new Date('2026-12-16T12:00:00.000Z');
 const responses = new Set<string>();
-let stage: Parameters<typeof applyConversationTurn>[0] = 'GREETING';
+let stage: Parameters<typeof applyConversationTurn>[0] = 'WAITING_FOR_CUSTOMER';
 let paymentReason: string | null = null;
-let identityVerified = false;
 
 function speak(text: string): void {
   if (responses.has(text)) throw new Error(`Repeated AI reply in simulation: ${text}`);
@@ -37,20 +36,19 @@ const noisyText = mergedUtterance(
 );
 if (noisyText) throw new Error('Low-confidence background audio was not filtered');
 
-const identity = mergedUtterance(['yes'], 0.96, 'en-IN');
-if (!identity || classifyIdentityResponse(identity) !== 'affirmative') {
-  throw new Error('Simulation did not confirm the intended customer');
-}
-identityVerified = true;
-stage = 'PAYMENT_REMINDER';
-speak('Your pending balance is 2000 rupees. When do you expect to pay?');
+speak(buildCallOpeningText({
+  customerName: 'Bhushan Dhammrakshit',
+  businessName: 'Bhaskar Ayurvedic',
+  language: 'Marathi',
+  pendingAmount: '2000',
+}));
 
 const reason = mergedUtterance(
   ['I have problems at home', 'I have problems at home, I need time'],
   0.91,
   'en-IN',
 );
-if (!identityVerified || !reason) throw new Error('Expected a clear customer response');
+if (!reason) throw new Error('Expected a clear customer response');
 const reasonResponse: StructuredAiResponse = {
   speech_text: 'I understand. When might payment be possible?',
   intent: 'PAYMENT_DELAY_REASON',

@@ -3,6 +3,7 @@ import { Job, Worker } from 'bullmq';
 import { createHmac } from 'crypto';
 import IORedis from 'ioredis';
 import { prepareSpeech } from './agent-stream';
+import { buildCallOpeningText } from './voice-dialogue';
 
 export interface CallJobData {
   callId: string;
@@ -28,19 +29,10 @@ export interface AgentCallContext extends CallJobData {
   };
 }
 
-export function buildGreetingText(context: Pick<CallJobData, 'customerName' | 'businessName' | 'language'>): string {
-  const firstName = context.customerName.trim().split(/\s+/)[0] || 'there';
-  const greetings: Record<string, string> = {
-    Hindi: `नमस्ते ${firstName} जी, क्या मैं ${firstName} जी से बात कर रहा हूँ?`,
-    Marathi: `नमस्कार ${firstName}जी, मी ${firstName}जींशी बोलत आहे का?`,
-    English: `Hello ${firstName}, am I speaking with ${firstName}?`,
-    Gujarati: `નમસ્તે ${firstName}જી, શું હું ${firstName}જી સાથે વાત કરું છું?`,
-    Tamil: `வணக்கம் ${firstName}, நான் ${firstName} அவர்களிடம் பேசுகிறேனா?`,
-    Telugu: `నమస్కారం ${firstName}, నేను ${firstName} గారితో మాట్లాడుతున్నానా?`,
-    Kannada: `ನಮಸ್ಕಾರ ${firstName}, ನಾನು ${firstName} ಅವರೊಂದಿಗೆ ಮಾತನಾಡುತ್ತಿದ್ದೇನೆಯೇ?`,
-    Bengali: `নমস্কার ${firstName}, আমি কি ${firstName}-এর সঙ্গে কথা বলছি?`,
-  };
-  return greetings[context.language] ?? greetings.Hindi;
+export function buildGreetingText(
+  context: Pick<CallJobData, 'customerName' | 'businessName' | 'language' | 'pendingAmount'>,
+): string {
+  return buildCallOpeningText(context);
 }
 
 const providerStatuses: Record<string, CallStatus> = {

@@ -39,6 +39,8 @@ describe('payment reminder conversation workflow', () => {
 
     expect(prompt).toContain('Required response language: "Marathi"');
     expect(prompt).toContain('Speak only in the required response language above.');
+    expect(prompt).toContain('Do not ask whether you are speaking with the named customer.');
+    expect(prompt).not.toContain('Verify that the person answering is the named customer');
   });
 
   it('stores a specific payment date as a commitment', () => {

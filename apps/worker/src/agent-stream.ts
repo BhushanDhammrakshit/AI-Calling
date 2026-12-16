@@ -17,9 +17,10 @@ import type { AgentCallContext } from './call-worker';
 import { finalizeCallOutcome } from './call-outcomes';
 import {
   advanceUnproductiveTurns,
-  classifyIdentityResponse,
+  buildCallOpeningText,
   finishCallAfterSpeech,
   isTranscriptAcceptable,
+  isWrongRecipientResponse,
   MAX_UNPRODUCTIVE_TURNS,
   TranscriptTurnBuffer,
 } from './voice-dialogue';
@@ -720,52 +721,11 @@ export function fallbackStructuredResponse(
   };
 }
 
-function identityIntroduction(context: AgentCallContext): string {
-  const firstName = context.customerName.trim().split(/\s+/)[0] || context.customerName;
-  const messages: Record<string, string> = {
-    English: `This is ${context.businessName} calling about your account. Am I speaking with ${firstName}?`,
-    Hindi: `मैं ${context.businessName} से आपके खाते के बारे में बात कर रहा हूँ। क्या मैं ${firstName} जी से बात कर रहा हूँ?`,
-    Marathi: `मी ${context.businessName} मधून तुमच्या खात्याबद्दल बोलत आहे. मी ${firstName}जींशी बोलत आहे का?`,
-  };
-  return messages[context.language] ?? messages.English;
+function openingMessage(context: AgentCallContext): string {
+  return buildCallOpeningText(context);
 }
 
-function identityGreeting(context: AgentCallContext): string {
-  const firstName = context.customerName.trim().split(/\s+/)[0] || context.customerName;
-  const messages: Record<string, string> = {
-    English: `Hello ${firstName}, am I speaking with ${firstName}?`,
-    Hindi: `नमस्ते ${firstName} जी, क्या मैं ${firstName} जी से बात कर रहा हूँ?`,
-    Marathi: `नमस्कार ${firstName}जी, मी ${firstName}जींशी बोलत आहे का?`,
-  };
-  return messages[context.language] ?? messages.English;
-}
-
-function companyPurpose(context: AgentCallContext): string {
-  const messages: Record<string, string> = {
-    English: `This is ${context.businessName} calling about your pending payment.`,
-    Hindi: `मैं ${context.businessName} से आपके बकाया भुगतान के बारे में बात कर रहा हूँ।`,
-    Marathi: `मी ${context.businessName} मधून तुमच्या प्रलंबित पेमेंटबद्दल बोलत आहे.`,
-  };
-  return messages[context.language] ?? messages.English;
-}
-
-function paymentReminder(context: AgentCallContext): string {
-  const amount = context.pendingAmount;
-  const messages: Record<string, (amountText: string) => string> = {
-    English: (value) => value
-      ? `Your pending balance is ${value} rupees. When do you expect to pay?`
-      : 'I am calling about your account. When do you expect to make the payment?',
-    Hindi: (value) => value
-      ? `आपकी ${value} रुपये की राशि बाकी है। आप कब तक भुगतान कर पाएँगे?`
-      : 'मैं आपके खाते के बारे में बात कर रहा हूँ। आप कब तक भुगतान कर पाएँगे?',
-    Marathi: (value) => value
-      ? `तुमची ${value} रुपयांची रक्कम बाकी आहे. तुम्ही कधीपर्यंत पैसे भरू शकाल?`
-      : 'मी तुमच्या खात्याबद्दल बोलत आहे. तुम्ही कधीपर्यंत पैसे भरू शकाल?',
-  };
-  return (messages[context.language] ?? messages.English)(amount ?? '');
-}
-
-function identityFarewell(language: string): string {
+function politeFarewell(language: string): string {
   const messages: Record<string, string> = {
     English: 'Sorry to disturb you. Thank you, goodbye.',
     Hindi: 'असुविधा के लिए क्षमा करें। धन्यवाद, नमस्ते।',
@@ -1034,7 +994,6 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
       let requiresFollowup = false;
       let followUpReason: string | null = null;
       let paymentClaimedPaid = false;
-      let identityVerified = false;
       let unproductiveTurns = 0;
       let endRequested = false;
       let silenceTimer: NodeJS.Timeout | undefined;
@@ -1081,7 +1040,6 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           },
           data: {
             conversationStage: stage,
-            identityVerified,
             promisedPaymentDate: promisedPaymentDate ? new Date(`${promisedPaymentDate}T00:00:00.000Z`) : undefined,
             paymentReason,
             paymentClaimedPaid,
@@ -1226,117 +1184,31 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           }));
         };
 
-        if (customerText.trim() && intentHint !== 'GREETING' && !identityVerified) {
-          const identityResult = classifyIdentityResponse(customerText);
-          const previousAssistant = conversationMessages
-            .slice(0, -1)
-            .reverse()
-            .find((message) => message.role === 'assistant');
-          const repeatedIdentityPrompt = previousAssistant?.content.trim().replace(/\s+/g, ' ').toLowerCase()
-            === identityIntroduction(context).trim().replace(/\s+/g, ' ').toLowerCase();
-          let response: StructuredAiResponse;
-          let completed = false;
-          if (identityResult === 'affirmative') {
-            identityVerified = true;
-            currentStage = 'PAYMENT_REMINDER';
-            unproductiveTurns = 0;
-            response = {
-              speech_text: paymentReminder(context),
-              intent: 'ACKNOWLEDGEMENT',
-              payment_date: null,
-              payment_reason: paymentReason,
-              call_status: 'CONVERSATION_COMPLETED',
-              next_action: 'wait',
-              requires_followup: false,
-            };
-          } else if (identityResult === 'wrong_person') {
-            currentStage = 'COMPLETED';
-            completed = true;
-            response = {
-              speech_text: identityFarewell(context.language),
-              intent: 'OTHER',
-              payment_date: null,
-              payment_reason: null,
-              call_status: 'CALL_DISCONNECTED',
-              next_action: 'end_call',
-              requires_followup: false,
-            };
-          } else {
-            unproductiveTurns = advanceUnproductiveTurns(unproductiveTurns, false);
-            completed = unproductiveTurns >= MAX_UNPRODUCTIVE_TURNS;
-            currentStage = completed ? 'COMPLETED' : 'WAITING_FOR_CUSTOMER';
-            response = {
-              speech_text: completed
-                ? identityFarewell(context.language)
-                : repeatedIdentityPrompt
-                  ? unclearSpeech(context.language)
-                  : identityIntroduction(context),
-              intent: identityResult === 'question' ? 'QUESTION' : 'UNCLEAR_RESPONSE',
-              payment_date: null,
-              payment_reason: null,
-              call_status: completed ? 'CONVERSATION_COMPLETED' : 'CONVERSATION_COMPLETED',
-              next_action: completed ? 'end_call' : 'wait',
-              requires_followup: completed,
-            };
-            if (completed) {
-              requiresFollowup = true;
-              followUpReason = 'Unable to confirm customer identity after three unproductive turns.';
-            }
-          }
-          if (completed) {
-            endRequested = true;
-            callHangupReason = callHangupReason || response.call_status;
-          }
-          await persistWorkflow(currentStage, response, completed);
-          logTurn(response, false);
-          await reply(response, completed, preparedAudio);
-          if (!completed && response.next_action === 'wait') {
-            armSilenceTimer(activityGeneration, currentStage);
-          }
-          return;
-        }
-
-        if (
-          customerText.trim()
-          && identityVerified
-          && classifyIdentityResponse(customerText) === 'question'
-        ) {
-          const previousAssistant = conversationMessages
-            .slice(0, -1)
-            .reverse()
-            .find((message) => message.role === 'assistant');
-          const repeatedSpeech = previousAssistant?.content.trim().replace(/\s+/g, ' ').toLowerCase()
-            === companyPurpose(context).trim().replace(/\s+/g, ' ').toLowerCase();
-          unproductiveTurns = advanceUnproductiveTurns(unproductiveTurns, !repeatedSpeech);
-          const completed = unproductiveTurns >= MAX_UNPRODUCTIVE_TURNS;
-          if (completed) {
-            endRequested = true;
-            currentStage = 'COMPLETED';
-            requiresFollowup = true;
-            followUpReason = 'Unable to move the conversation forward after repeated questions.';
-          }
+        if (isWrongRecipientResponse(customerText)) {
+          currentStage = 'COMPLETED';
+          endRequested = true;
+          callHangupReason = 'wrong_recipient';
+          requiresFollowup = true;
+          followUpReason = 'Recipient reported a wrong number or person.';
           const response: StructuredAiResponse = {
-            speech_text: completed
-              ? identityFarewell(context.language)
-              : repeatedSpeech ? unclearSpeech(context.language) : companyPurpose(context),
-            intent: 'QUESTION',
+            speech_text: politeFarewell(context.language),
+            intent: 'OTHER',
             payment_date: null,
             payment_reason: paymentReason,
-            call_status: 'CONVERSATION_COMPLETED',
-            next_action: completed ? 'end_call' : 'wait',
-            requires_followup: completed,
+            call_status: 'CALL_DISCONNECTED',
+            next_action: 'end_call',
+            requires_followup: true,
           };
-          if (completed) callHangupReason = callHangupReason || response.call_status;
-          await persistWorkflow(currentStage, response, completed);
+          clearSilenceTimer();
+          await persistWorkflow(currentStage, response, true);
           logTurn(response, false);
-          await reply(response, completed);
-          if (!completed) armSilenceTimer(activityGeneration, currentStage);
+          await reply(response, true);
           return;
         }
 
         const prompt = buildSystemPrompt({
           businessName: context.businessName,
-          customerData: { ...customerData(context), identityVerified },
+          customerData: customerData(context),
           knowledgeBase: context.script,
           language: context.language,
           currentDate: JSON.stringify({
@@ -1400,7 +1272,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         if (!completed && unproductiveTurns >= MAX_UNPRODUCTIVE_TURNS) {
           response = {
             ...result.response,
-            speech_text: identityFarewell(context.language),
+            speech_text: politeFarewell(context.language),
             call_status: 'CONVERSATION_COMPLETED',
             next_action: 'end_call',
             requires_followup: true,
@@ -1482,7 +1354,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           clarificationAsked = true;
           const completed = unproductiveTurns >= MAX_UNPRODUCTIVE_TURNS;
           const response: StructuredAiResponse = {
-            speech_text: completed ? identityFarewell(context.language) : unclearSpeech(context.language),
+            speech_text: completed ? politeFarewell(context.language) : unclearSpeech(context.language),
             intent: 'UNCLEAR_RESPONSE',
             payment_date: null,
             payment_reason: paymentReason,
@@ -1633,7 +1505,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
       const greetWhenReady = () => {
         if (hasGreeted || !hasStarted || sarvam.readyState !== WebSocket.OPEN) return;
         hasGreeted = true;
-        const speechText = context.preparedGreeting?.text ?? identityGreeting(context);
+        const speechText = context.preparedGreeting?.text ?? openingMessage(context);
         const response: StructuredAiResponse = {
           speech_text: speechText,
           intent: 'GREETING',

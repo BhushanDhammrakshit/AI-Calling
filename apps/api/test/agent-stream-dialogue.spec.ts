@@ -9,9 +9,10 @@ import {
 } from '../../worker/src/agent-stream';
 import {
   advanceUnproductiveTurns,
-  classifyIdentityResponse,
+  buildCallOpeningText,
   finishCallAfterSpeech,
   isTranscriptAcceptable,
+  isWrongRecipientResponse,
   MAX_UNPRODUCTIVE_TURNS,
   mergeTranscriptFragments,
   TranscriptTurnBuffer,
@@ -46,9 +47,24 @@ describe('AgentStream transcript turns', () => {
     expect(isTranscriptAcceptable('yes', 0.9, 'en-IN')).toBe(true);
   });
 
-  it('classifies identity confirmations and caller questions', () => {
-    expect(classifyIdentityResponse('Yes, speaking')).toBe('affirmative');
-    expect(classifyIdentityResponse('Who is calling?')).toBe('question');
+  it('starts with the account reminder instead of asking the customer to confirm identity', () => {
+    const opening = buildCallOpeningText({
+      customerName: 'Bhushan Dhammrakshit',
+      businessName: 'Bhaskar Ayurvedic',
+      language: 'Marathi',
+      pendingAmount: '2000',
+    });
+
+    expect(opening).toContain('Bhushan');
+    expect(opening).toContain('2000');
+    expect(opening).toContain('कधीपर्यंत');
+    expect(opening).not.toContain('बोलत आहे का?');
+  });
+
+  it('ends the conversation when the respondent reports a wrong number', () => {
+    expect(isWrongRecipientResponse('This is the wrong number')).toBe(true);
+    expect(isWrongRecipientResponse('हा माझा नंबर नाही')).toBe(true);
+    expect(isWrongRecipientResponse('I need some more time')).toBe(false);
   });
 });
 

@@ -68,6 +68,51 @@ const supportedSttLanguages = new Set([
 
 const shortValidAnswers = /^(?:ok|okay|yes|yeah|yep|no|speaking|correct|हो|होय|हां|हाँ|नाही|नाय|બરાબર|ஆம்|అవును|ಹೌದು|হ্যাঁ)$/i;
 
+export function buildCallOpeningText(context: {
+  customerName: string;
+  businessName: string;
+  language: string;
+  pendingAmount: string | null;
+}): string {
+  const firstName = context.customerName.trim().split(/\s+/)[0] || 'there';
+  const amount = context.pendingAmount;
+  const openings: Record<string, string> = {
+    English: `Hello ${firstName}, this is ${context.businessName} calling about your account.`,
+    Hindi: `नमस्ते ${firstName} जी, मैं ${context.businessName} से आपके खाते के बारे में बात कर रहा हूँ।`,
+    Marathi: `नमस्कार ${firstName}जी, मी ${context.businessName} मधून तुमच्या खात्याबद्दल बोलत आहे.`,
+    Gujarati: `નમસ્તે ${firstName}જી, હું ${context.businessName}થી તમારા ખાતા વિશે વાત કરું છું.`,
+    Tamil: `வணக்கம் ${firstName}, நான் ${context.businessName}-இலிருந்து உங்கள் கணக்கு பற்றி பேசுகிறேன்.`,
+    Telugu: `నమస్కారం ${firstName}, నేను ${context.businessName} నుండి మీ ఖాతా గురించి మాట్లాడుతున్నాను.`,
+    Kannada: `ನಮಸ್ಕಾರ ${firstName}, ನಾನು ${context.businessName}ನಿಂದ ನಿಮ್ಮ ಖಾತೆಯ ಬಗ್ಗೆ ಮಾತನಾಡುತ್ತಿದ್ದೇನೆ.`,
+    Bengali: `নমস্কার ${firstName}, আমি ${context.businessName} থেকে আপনার অ্যাকাউন্টের বিষয়ে বলছি।`,
+  };
+  const amountSentences: Record<string, string> = {
+    English: amount ? `Your pending balance is ${amount} rupees.` : '',
+    Hindi: amount ? `${amount} रुपये का भुगतान बाकी है।` : '',
+    Marathi: amount ? `तुमचे ${amount} रुपये बाकी आहेत.` : '',
+    Gujarati: amount ? `તમારી બાકી રકમ ${amount} રૂપિયા છે.` : '',
+    Tamil: amount ? `நிலுவைத் தொகை ${amount} ரூபாய்.` : '',
+    Telugu: amount ? `మీ బకాయి మొత్తం ${amount} రూపాయలు.` : '',
+    Kannada: amount ? `ನಿಮ್ಮ ಬಾಕಿ ಮೊತ್ತ ${amount} ರೂಪಾಯಿಗಳು.` : '',
+    Bengali: amount ? `আপনার বকেয়া ${amount} টাকা।` : '',
+  };
+  const questions: Record<string, string> = {
+    English: 'When do you expect to pay?',
+    Hindi: 'आप कब तक भुगतान कर पाएँगे?',
+    Marathi: 'तुम्ही कधीपर्यंत पैसे भरू शकाल?',
+    Gujarati: 'તમે ક્યારે ચુકવણી કરી શકશો?',
+    Tamil: 'எப்போது பணம் செலுத்துவீர்கள்?',
+    Telugu: 'మీరు ఎప్పటికి చెల్లించగలరు?',
+    Kannada: 'ನೀವು ಯಾವಾಗ ಪಾವತಿಸಬಹುದು?',
+    Bengali: 'আপনি কবে পেমেন্ট করতে পারবেন?',
+  };
+  return [
+    openings[context.language] ?? openings.English,
+    amountSentences[context.language] ?? amountSentences.English,
+    questions[context.language] ?? questions.English,
+  ].filter(Boolean).join(' ');
+}
+
 export function isTranscriptAcceptable(
   text: string,
   confidence?: number,
@@ -82,18 +127,9 @@ export function isTranscriptAcceptable(
     || shortValidAnswers.test(normalized);
 }
 
-export function classifyIdentityResponse(text: string): 'affirmative' | 'question' | 'wrong_person' | 'unclear' {
-  const normalized = text.trim().toLocaleLowerCase();
-  if (/\b(who|calling|company|business)\b|कौन|कौन बोल|किसकी तरफ|कुठून|कोण बोल|कोणाचा फोन|કોણ|யார்|ఎవరు|ಯಾರು|কে বল/i.test(normalized)) {
-    return 'question';
-  }
-  if (/\b(yes|yeah|yep|speaking|that's me|this is|correct|right person)\b|होय|हां|हाँ|मी बोलतो|मी बोलते|हो मी|હા|ஆம்|అవును|ಹೌದು|হ্যাঁ/i.test(normalized)) {
-    return 'affirmative';
-  }
-  if (/\b(wrong number|not [a-z]+|not me|wrong person)\b|गलत नंबर|चुकीचा नंबर|चुकीचा माणूस|ખોટો નંબર|தவறான எண்|తప్పు నంబర్|ತಪ್ಪು ನಂಬರ್/i.test(normalized)) {
-    return 'wrong_person';
-  }
-  return 'unclear';
+export function isWrongRecipientResponse(text: string): boolean {
+  return /\b(?:wrong number|wrong person|not me|you have the wrong number)\b|गलत नंबर|गलत व्यक्ति|मैं वह व्यक्ति नहीं|चुकीचा नंबर|चुकीची व्यक्ती|हा माझा नंबर नाही|ખોટો નંબર|தவறான எண்|తప్పు నంబర్|ತಪ್ಪು ನಂಬರ್/i
+    .test(text.trim().toLocaleLowerCase());
 }
 
 export function advanceUnproductiveTurns(
