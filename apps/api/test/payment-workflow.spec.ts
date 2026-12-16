@@ -27,9 +27,19 @@ function response(
 }
 
 describe('payment reminder conversation workflow', () => {
-  it('instructs live calls to stay in the campaign language', () => {
+  it('uses the Marathi voice-call prompt with live call data and enum values', () => {
     const prompt = buildSystemPrompt({
       businessName: 'Example',
+      businessNameSpoken: 'उदाहरण',
+      customerNameMarathi: 'भूषण',
+      dueDate: '2026-12-12',
+      daysOverdue: 4,
+      paymentDescription: null,
+      businessContact: null,
+      todayDate: '2026-12-16',
+      todayWeekday: 'बुधवार',
+      latestAllowedDate: '2027-01-11',
+      previousIntent: 'ACKNOWLEDGEMENT',
       customerData: {},
       knowledgeBase: '',
       language: 'Marathi',
@@ -38,12 +48,17 @@ describe('payment reminder conversation workflow', () => {
       flowStage: 'PAYMENT_REMINDER',
     });
 
-    expect(prompt).toContain('Required response language: "Marathi"');
-    expect(prompt).toContain('Speak only in the required response language above.');
-    expect(prompt).toContain('Do not ask whether you are speaking with the named customer.');
-    expect(prompt).toContain('Exact stage identifier from GREETING, WAITING_FOR_CUSTOMER, PAYMENT_REMINDER');
-    expect(prompt).toContain('This is a payment workflow outcome, not the phone/provider call status. Never return IN_PROGRESS.');
-    expect(prompt).not.toContain('Verify that the person answering is the named customer');
+    expect(prompt).toContain('Reply only in Marathi.');
+    expect(prompt).toContain('business_name_spoken: "उदाहरण"');
+    expect(prompt).toContain('customer_first_name: "भूषण"');
+    expect(prompt).toContain('days_overdue: 4');
+    expect(prompt).toContain('latest_allowed_payment_date: "2027-01-11"');
+    expect(prompt).toContain('current_stage: "PAYMENT_REMINDER"');
+    expect(prompt).toContain('previous_intent: "ACKNOWLEDGEMENT"');
+    expect(prompt).toContain('next_stage is one of: GREETING, WAITING_FOR_CUSTOMER, PAYMENT_REMINDER');
+    expect(prompt).toContain('Never use telephony statuses such as IN_PROGRESS for call_status.');
+    expect(prompt).toContain('If previous_intent is PAYMENT_REFUSAL, record CUSTOMER_REFUSED and close.');
+    expect(prompt).not.toContain('Required response language: "Marathi"');
   });
 
   it('stores a specific payment date as a commitment', () => {
@@ -258,6 +273,38 @@ describe('payment reminder conversation workflow', () => {
     );
     expect(result.response.call_status).toBe('REQUIRES_REVIEW');
     expect(result.requiresFollowup).toBe(true);
+    expect(result.completed).toBe(true);
+  });
+
+  it('uses the latest allowed date derived from the due date when provided', () => {
+    const result = applyConversationTurn(
+      'COLLECTING_PAYMENT_DATE',
+      'I can pay on January 20.',
+      response('PAYMENT_COMMITMENT'),
+      callDate,
+      timeZone,
+      60,
+      null,
+      '2027-01-11',
+    );
+    expect(result.response.call_status).toBe('REQUIRES_REVIEW');
+    expect(result.promisedPaymentDate).toBe('2027-01-20');
+  });
+
+  it('ends with CUSTOMER_REFUSED after a repeated refusal', () => {
+    const result = applyConversationTurn(
+      'COLLECTING_REASON',
+      'I still will not pay.',
+      response('PAYMENT_REFUSAL'),
+      callDate,
+      timeZone,
+      30,
+      null,
+      null,
+      'PAYMENT_REFUSAL',
+    );
+    expect(result.stage).toBe('COMPLETED');
+    expect(result.response.call_status).toBe('CUSTOMER_REFUSED');
     expect(result.completed).toBe(true);
   });
 

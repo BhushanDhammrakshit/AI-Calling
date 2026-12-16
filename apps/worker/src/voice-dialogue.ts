@@ -59,6 +59,67 @@ export class TranscriptTurnBuffer {
   }
 }
 
+function dateKeyInTimeZone(value: Date, timeZone: string): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(value);
+  const year = parts.find((part) => part.type === 'year')?.value;
+  const month = parts.find((part) => part.type === 'month')?.value;
+  const day = parts.find((part) => part.type === 'day')?.value;
+  if (!year || !month || !day) throw new Error('Unable to format call date');
+  return `${year}-${month}-${day}`;
+}
+
+export function buildPaymentCallDateContext(
+  dueDate: string | null,
+  now: Date,
+  timeZone: string,
+  extensionLimitDays: number,
+): {
+  dueDate: string | null;
+  daysOverdue: number | null;
+  latestAllowedDate: string | null;
+  todayDate: string;
+  todayWeekday: string;
+} {
+  const todayDate = dateKeyInTimeZone(now, timeZone);
+  const todayWeekday = new Intl.DateTimeFormat('mr-IN', {
+    timeZone,
+    weekday: 'long',
+  }).format(now);
+  const parsedDueDate = dueDate ? new Date(dueDate) : null;
+  const dueDateKey = parsedDueDate && !Number.isNaN(parsedDueDate.getTime())
+    ? dateKeyInTimeZone(parsedDueDate, timeZone)
+    : null;
+
+  if (!dueDateKey) {
+    return {
+      dueDate: null,
+      daysOverdue: null,
+      latestAllowedDate: null,
+      todayDate,
+      todayWeekday,
+    };
+  }
+
+  const todayTimestamp = Date.parse(`${todayDate}T00:00:00.000Z`);
+  const dueTimestamp = Date.parse(`${dueDateKey}T00:00:00.000Z`);
+  const daysOverdue = Math.max(0, Math.floor((todayTimestamp - dueTimestamp) / 86_400_000));
+  const latestDate = new Date(`${dueDateKey}T00:00:00.000Z`);
+  latestDate.setUTCDate(latestDate.getUTCDate() + Math.max(0, Math.trunc(extensionLimitDays)));
+
+  return {
+    dueDate: dueDateKey,
+    daysOverdue,
+    latestAllowedDate: latestDate.toISOString().slice(0, 10),
+    todayDate,
+    todayWeekday,
+  };
+}
+
 const supportedSttLanguages = new Set([
   'as-IN', 'bn-IN', 'brx-IN', 'doi-IN', 'en-IN', 'gu-IN', 'hi-IN',
   'kn-IN', 'kok-IN', 'ks-IN', 'mai-IN', 'ml-IN', 'mni-IN', 'mr-IN',
@@ -73,6 +134,7 @@ export function buildCallOpeningText(context: {
   businessName: string;
   language: string;
   pendingAmount: string | null;
+  daysOverdue?: number | null;
 }): string {
   const firstName = context.customerName.trim().split(/\s+/)[0] || 'there';
   const amount = context.pendingAmount;
@@ -89,7 +151,11 @@ export function buildCallOpeningText(context: {
   const amountSentences: Record<string, string> = {
     English: amount ? `Your pending balance is ${amount} rupees.` : '',
     Hindi: amount ? `${amount} रुपये का भुगतान बाकी है।` : '',
-    Marathi: amount ? `तुमचे ${amount} रुपये बाकी आहेत.` : '',
+    Marathi: amount
+      ? context.daysOverdue && context.daysOverdue > 0
+        ? `तुमची ${amount} रुपयांची थकबाकी ${context.daysOverdue} दिवसांपासून बाकी आहे.`
+        : `तुमची ${amount} रुपये बाकी आहेत.`
+      : '',
     Gujarati: amount ? `તમારી બાકી રકમ ${amount} રૂપિયા છે.` : '',
     Tamil: amount ? `நிலுவைத் தொகை ${amount} ரூபாய்.` : '',
     Telugu: amount ? `మీ బకాయి మొత్తం ${amount} రూపాయలు.` : '',

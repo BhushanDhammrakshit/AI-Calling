@@ -10,6 +10,7 @@ import {
 import {
   advanceUnproductiveTurns,
   buildCallOpeningText,
+  buildPaymentCallDateContext,
   finishCallAfterSpeech,
   isTranscriptAcceptable,
   isWrongRecipientResponse,
@@ -53,12 +54,28 @@ describe('AgentStream transcript turns', () => {
       businessName: 'Bhaskar Ayurvedic',
       language: 'Marathi',
       pendingAmount: '2000',
+      daysOverdue: 4,
     });
 
     expect(opening).toContain('Bhushan');
     expect(opening).toContain('2000');
+    expect(opening).toContain('4 दिवसांपासून');
     expect(opening).toContain('कधीपर्यंत');
     expect(opening).not.toContain('बोलत आहे का?');
+  });
+
+  it('computes overdue and allowed-payment dates in the configured time zone', () => {
+    expect(buildPaymentCallDateContext(
+      '2026-12-12T00:00:00.000Z',
+      new Date('2026-12-16T09:00:00.000Z'),
+      'Asia/Kolkata',
+      30,
+    )).toMatchObject({
+      dueDate: '2026-12-12',
+      daysOverdue: 4,
+      latestAllowedDate: '2027-01-11',
+      todayDate: '2026-12-16',
+    });
   });
 
   it('ends the conversation when the respondent reports a wrong number', () => {
@@ -134,6 +151,40 @@ describe('Sarvam chat output recovery', () => {
     }));
     expect(result?.speech_text).toBe('I understand. When can you pay?');
     expect(result?.speech_text).not.toContain('private reasoning');
+  });
+
+  it('retries a repeated reply with a direct-answer instruction', async () => {
+    const repeatedReply = 'नमस्कार, तुम्ही कधीपर्यंत पैसे भरू शकाल?';
+    const modelResponse = (speechText: string) => JSON.stringify({
+      speech_text: speechText,
+      intent: 'QUESTION',
+      next_stage: 'ANSWERING_QUESTION',
+      payment_date: null,
+      payment_reason: null,
+      call_status: 'FOLLOW_UP_REQUIRED',
+      next_action: 'continue',
+      requires_followup: false,
+    });
+    const fetchMock = jest.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(chatResponse(modelResponse(repeatedReply)))
+      .mockResolvedValueOnce(chatResponse(modelResponse('मी भास्कर आयुर्वेदिकमधून बोलत आहे.')));
+    const attempts: Array<{ requestMessages: Array<{ role: string; content: string }> }> = [];
+
+    const result = await generateReply([
+      { role: 'system', content: 'System prompt' },
+      { role: 'assistant', content: repeatedReply },
+      { role: 'user', content: 'कोण बोलतंय?' },
+    ], 'call-test', (telemetry) => attempts.push(telemetry));
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const retryMessages = JSON.parse(String(fetchMock.mock.calls[1][1]?.body)).messages;
+    expect(retryMessages[1]).toMatchObject({
+      role: 'system',
+      content: expect.stringContaining('Answer the customer’s latest message directly'),
+    });
+    expect(retryMessages[3]).toEqual({ role: 'user', content: 'कोण बोलतंय?' });
+    expect(attempts[1].requestMessages).toEqual(retryMessages);
+    expect(result?.speech_text).toBe('मी भास्कर आयुर्वेदिकमधून बोलत आहे.');
   });
 
   it('returns a clarification fallback after both attempts have empty content', async () => {

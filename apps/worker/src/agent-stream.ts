@@ -9,6 +9,7 @@ import {
   applyConversationTurn,
   buildSystemPrompt,
   ConversationStage,
+  CustomerIntent,
   parseStructuredAiResponseWithDiagnostics,
   PaymentOutcome,
   StructuredAiResponse,
@@ -18,6 +19,7 @@ import { finalizeCallOutcome } from './call-outcomes';
 import {
   advanceUnproductiveTurns,
   buildCallOpeningText,
+  buildPaymentCallDateContext,
   finishCallAfterSpeech,
   isTranscriptAcceptable,
   isWrongRecipientResponse,
@@ -59,6 +61,7 @@ interface LlmAttemptTelemetry {
   content: string;
   normalizedFields: string[];
   fallbackUsed: boolean;
+  requestMessages: ChatMessage[];
 }
 
 interface CallAiTurnAudit {
@@ -599,7 +602,18 @@ export async function generateReply(
     response_format: { type: 'json_object' },
   };
   onRequestConfig?.(requestConfig);
-  const attempt = async (attemptNumber: number): Promise<StructuredAiResponse | null> => {
+  const previousAssistantText = messages
+    .slice(0, -1)
+    .reverse()
+    .find((message) => message.role === 'assistant')
+    ?.content;
+  const normalizedSpeech = (text: string) => text.trim().replace(/\s+/g, ' ').toLowerCase();
+  let requestMessages = messages;
+  let repeatRetryUsed = false;
+  let attemptNumber = 0;
+  let invalidAttempts = 0;
+  const attempt = async (): Promise<StructuredAiResponse | null> => {
+    attemptNumber += 1;
     const response = await fetch('https://api.sarvam.ai/v2/chat/completions', {
       method: 'POST',
       headers: {
@@ -608,7 +622,7 @@ export async function generateReply(
       },
       body: JSON.stringify({
         ...requestConfig,
-        messages,
+        messages: requestMessages,
       }),
       signal: AbortSignal.timeout(20_000),
     });
@@ -634,20 +648,49 @@ export async function generateReply(
       content: rawContent,
       normalizedFields: parseResult?.normalizedFields ?? [],
       fallbackUsed: parsed === null,
+      requestMessages,
     };
     console.info(JSON.stringify({
       event: 'voice_llm_attempt',
       callId,
       attempt: attemptNumber,
-      ...telemetry,
+      requestId: telemetry.requestId,
+      finishReason: telemetry.finishReason,
+      rawContentLength: telemetry.rawContentLength,
+      content: telemetry.content,
+      normalizedFields: telemetry.normalizedFields,
+      fallbackUsed: telemetry.fallbackUsed,
     }));
     onAttempt?.(telemetry);
     return parsed;
   };
 
-  for (let attemptNumber = 1; attemptNumber <= 2; attemptNumber += 1) {
-    const parsed = await attempt(attemptNumber);
-    if (parsed) return parsed;
+  while (invalidAttempts < 2) {
+    const parsed = await attempt();
+    if (!parsed) {
+      invalidAttempts += 1;
+      continue;
+    }
+    if (
+      !repeatRetryUsed
+      && previousAssistantText
+      && normalizedSpeech(parsed.speech_text) === normalizedSpeech(previousAssistantText)
+    ) {
+      repeatRetryUsed = true;
+      invalidAttempts = 0;
+      const systemIndex = requestMessages.findIndex((message) => message.role === 'system');
+      const instructionIndex = systemIndex >= 0 ? systemIndex + 1 : 0;
+      requestMessages = [
+        ...requestMessages.slice(0, instructionIndex),
+        {
+          role: 'system',
+          content: 'Your last reply repeated your previous reply. Answer the customer’s latest message directly without repeating it. Follow the system prompt and return only its required JSON object.',
+        },
+        ...requestMessages.slice(instructionIndex),
+      ];
+      continue;
+    }
+    return parsed;
   }
   return null;
 }
@@ -753,7 +796,23 @@ export function fallbackStructuredResponse(
 }
 
 function openingMessage(context: AgentCallContext): string {
-  return buildCallOpeningText(context);
+  const configuredExtensionLimit = Number(process.env.PAYMENT_EXTENSION_LIMIT_DAYS ?? 30);
+  const extensionLimitDays = Number.isFinite(configuredExtensionLimit) && configuredExtensionLimit >= 0
+    ? configuredExtensionLimit
+    : 30;
+  const timeZone = context.language === 'Marathi'
+    ? 'Asia/Kolkata'
+    : process.env.BUSINESS_TIME_ZONE ?? 'Asia/Kolkata';
+  const dateContext = buildPaymentCallDateContext(
+    context.dueDate,
+    new Date(),
+    timeZone,
+    extensionLimitDays,
+  );
+  return buildCallOpeningText({
+    ...context,
+    daysOverdue: dateContext.daysOverdue,
+  });
 }
 
 function politeFarewell(language: string): string {
@@ -1021,6 +1080,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
       const audioQueue: Array<{ wavAudio: string; pcmAudio: string }> = [];
       const audioDump: Buffer[] = [];
       let currentStage: ConversationStage = 'GREETING';
+      let previousIntent: CustomerIntent | null = null;
       let paymentReason: string | null = null;
       let promisedPaymentDate: string | null = null;
       let requiresFollowup = false;
@@ -1135,6 +1195,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         const queuedReply = replyQueue.then(async () => {
           await persistAiTurn(response, audit);
           conversationMessages.push({ role: 'assistant', content: response.speech_text });
+          previousIntent = response.intent;
           aiSpeaking = true;
           try {
             if (preparedAudio) {
@@ -1276,17 +1337,35 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           return;
         }
 
+        const callDate = new Date();
+        const callTimeZone = context.language === 'Marathi' ? 'Asia/Kolkata' : timeZone;
+        const dateContext = buildPaymentCallDateContext(
+          context.dueDate,
+          callDate,
+          callTimeZone,
+          extensionLimit,
+        );
         const promptContext = {
           businessName: context.businessName,
+          businessNameSpoken: context.businessName,
+          customerNameMarathi: context.customerName,
           customerData: customerData(context),
           knowledgeBase: context.script,
           language: context.language,
+          dueDate: dateContext.dueDate,
+          daysOverdue: dateContext.daysOverdue,
+          paymentDescription: null,
+          businessContact: null,
+          todayDate: dateContext.todayDate,
+          todayWeekday: dateContext.todayWeekday,
+          latestAllowedDate: dateContext.latestAllowedDate,
           currentDate: JSON.stringify({
-            iso: new Date().toISOString(),
-            timeZone,
+            iso: callDate.toISOString(),
+            timeZone: callTimeZone,
           }),
           paymentExtensionLimit: extensionLimit,
           flowStage: currentStage,
+          previousIntent,
         };
         const prompt = buildSystemPrompt(promptContext);
         let modelResponse: StructuredAiResponse | null = preparedResponse ?? null;
@@ -1325,10 +1404,12 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           currentStage,
           customerText,
           safeModelResponse,
-          new Date(),
-          timeZone,
+          callDate,
+          callTimeZone,
           extensionLimit,
           paymentReason,
+          dateContext.latestAllowedDate,
+          previousIntent,
         );
         const previousAssistant = conversationMessages
           .slice(0, -1)

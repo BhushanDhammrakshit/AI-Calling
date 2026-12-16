@@ -3,7 +3,7 @@ import { Job, Worker } from 'bullmq';
 import { createHmac } from 'crypto';
 import IORedis from 'ioredis';
 import { prepareSpeech } from './agent-stream';
-import { buildCallOpeningText } from './voice-dialogue';
+import { buildCallOpeningText, buildPaymentCallDateContext } from './voice-dialogue';
 
 export interface CallJobData {
   callId: string;
@@ -30,7 +30,8 @@ export interface AgentCallContext extends CallJobData {
 }
 
 export function buildGreetingText(
-  context: Pick<CallJobData, 'customerName' | 'businessName' | 'language' | 'pendingAmount'>,
+  context: Pick<CallJobData, 'customerName' | 'businessName' | 'language' | 'pendingAmount'>
+    & { daysOverdue?: number | null },
 ): string {
   return buildCallOpeningText(context);
 }
@@ -140,7 +141,23 @@ async function placeCall(job: Job<CallJobData>, prisma: PrismaClient, redis: IOR
     preferredLanguage: call.customer.preferredLanguage,
   };
   try {
-    const greetingText = buildGreetingText(context);
+    const timeZone = context.language === 'Marathi'
+      ? 'Asia/Kolkata'
+      : process.env.BUSINESS_TIME_ZONE ?? 'Asia/Kolkata';
+    const configuredExtensionLimit = Number(process.env.PAYMENT_EXTENSION_LIMIT_DAYS ?? 30);
+    const extensionLimitDays = Number.isFinite(configuredExtensionLimit) && configuredExtensionLimit >= 0
+      ? configuredExtensionLimit
+      : 30;
+    const dateContext = buildPaymentCallDateContext(
+      context.dueDate,
+      new Date(),
+      timeZone,
+      extensionLimitDays,
+    );
+    const greetingText = buildGreetingText({
+      ...context,
+      daysOverdue: dateContext.daysOverdue,
+    });
     const greetingAudio = await prepareSpeech(greetingText, context.language);
     if (!greetingAudio.length) throw new Error('TTS returned empty greeting audio');
     context.preparedGreeting = {
