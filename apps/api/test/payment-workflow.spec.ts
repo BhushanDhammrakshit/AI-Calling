@@ -1,5 +1,6 @@
 import {
   applyConversationTurn,
+  buildSystemPrompt,
   parseStructuredAiResponse,
   resolvePaymentDate,
   StructuredAiResponse,
@@ -25,6 +26,21 @@ function response(
 }
 
 describe('payment reminder conversation workflow', () => {
+  it('instructs live calls to stay in the campaign language', () => {
+    const prompt = buildSystemPrompt({
+      businessName: 'Example',
+      customerData: {},
+      knowledgeBase: '',
+      language: 'Marathi',
+      currentDate: '2026-12-16',
+      paymentExtensionLimit: 30,
+      flowStage: 'PAYMENT_REMINDER',
+    });
+
+    expect(prompt).toContain('Required response language: "Marathi"');
+    expect(prompt).toContain('Speak only in the required response language above.');
+  });
+
   it('stores a specific payment date as a commitment', () => {
     const result = applyConversationTurn(
       'PAYMENT_REMINDER',

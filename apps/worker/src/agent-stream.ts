@@ -420,29 +420,54 @@ export async function prepareSpeech(text: string, language: string): Promise<Buf
   );
 }
 
-async function generateReply(messages: ChatMessage[]): Promise<StructuredAiResponse | null> {
+function getConfiguredNumber(name: string, fallback: number, minimum: number): number {
+  const value = Number(process.env[name] ?? fallback);
+  return Number.isFinite(value) && value >= minimum ? value : fallback;
+}
+
+async function generateReply(messages: ChatMessage[], callId: string): Promise<StructuredAiResponse | null> {
   const apiKey = process.env.SARVAM_API_KEY;
   if (!apiKey) throw new Error('SARVAM_API_KEY is not configured');
-  const response = await fetch('https://api.sarvam.ai/v2/chat/completions', {
-    method: 'POST',
-    headers: {
-      'api-subscription-key': apiKey,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      model: process.env.SARVAM_CHAT_MODEL ?? 'sarvam-105b-conversations',
-      messages,
-      max_tokens: 120,
-      temperature: 0.3,
-      response_format: { type: 'json_object' },
-    }),
-    signal: AbortSignal.timeout(20_000),
-  });
-  if (!response.ok) throw new Error(`Sarvam chat returned HTTP ${response.status}`);
-  const result = await response.json() as { choices?: Array<{ message?: { content?: string } }> };
-  const content = result.choices?.[0]?.message?.content?.trim();
-  if (!content) throw new Error('Sarvam chat response did not include a reply');
-  return parseStructuredAiResponse(content.slice(0, 1200));
+  const attempt = async (): Promise<StructuredAiResponse | null> => {
+    const response = await fetch('https://api.sarvam.ai/v2/chat/completions', {
+      method: 'POST',
+      headers: {
+        'api-subscription-key': apiKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: process.env.SARVAM_CHAT_MODEL ?? 'sarvam-105b-conversations',
+        messages,
+        max_tokens: getConfiguredNumber('SARVAM_CHAT_MAX_TOKENS', 300, 90),
+        temperature: 0.3,
+        response_format: { type: 'json_object' },
+      }),
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!response.ok) throw new Error(`Sarvam chat returned HTTP ${response.status}`);
+    const result = await response.json() as { choices?: Array<{ message?: { content?: string } }> };
+    const content = result.choices?.[0]?.message?.content?.trim();
+    if (!content) throw new Error('Sarvam chat response did not include a reply');
+    return parseStructuredAiResponse(content);
+  };
+
+  let parsed = await attempt();
+  if (!parsed) {
+    console.error(JSON.stringify({
+      event: 'voice_model_invalid_response',
+      callId,
+      attempt: 1,
+    }));
+    parsed = await attempt();
+    if (!parsed) {
+      console.error(JSON.stringify({
+        event: 'voice_model_invalid_response',
+        callId,
+        attempt: 2,
+      }));
+    }
+  }
+  return parsed;
 }
 
 async function sendSpeech(
@@ -742,6 +767,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           businessName: context.businessName,
           customerData: customerData(context),
           knowledgeBase: context.script,
+          language: context.language,
           currentDate: JSON.stringify({
             iso: new Date().toISOString(),
             timeZone,
@@ -749,9 +775,21 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           paymentExtensionLimit: extensionLimit,
           flowStage: currentStage,
         });
-        const modelResponse = preparedResponse ?? await generateReply(
-          buildModelMessages(prompt, conversationMessages, customerText),
-        );
+        let modelResponse: StructuredAiResponse | null = preparedResponse ?? null;
+        if (!modelResponse) {
+          try {
+            modelResponse = await generateReply(
+              buildModelMessages(prompt, conversationMessages, customerText),
+              callId,
+            );
+          } catch (error) {
+            console.error(JSON.stringify({
+              event: 'voice_model_generation_failed',
+              callId,
+              message: error instanceof Error ? error.message : 'unknown error',
+            }));
+          }
+        }
         const fallbackStage = currentStage === 'WAITING_FOR_CUSTOMER'
           ? 'PAYMENT_REMINDER'
           : currentStage;
