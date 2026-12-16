@@ -2,6 +2,7 @@ import { CallStatus, PrismaClient } from '@prisma/client';
 import { Job, Worker } from 'bullmq';
 import { createHmac } from 'crypto';
 import IORedis from 'ioredis';
+import { prepareSpeech } from './agent-stream';
 
 export interface CallJobData {
   callId: string;
@@ -19,7 +20,28 @@ export interface CallJobData {
   preferredLanguage: string | null;
 }
 
-export interface AgentCallContext extends CallJobData {}
+export interface AgentCallContext extends CallJobData {
+  preparedGreeting?: {
+    text: string;
+    audioBase64: string;
+  };
+}
+
+export function buildGreetingText(context: Pick<CallJobData, 'customerName' | 'businessName' | 'language'>): string {
+  const firstName = context.customerName.trim().split(/\s+/)[0] || 'there';
+  const businessName = context.businessName.trim();
+  const greetings: Record<string, string> = {
+    Hindi: `नमस्ते ${firstName} जी, ${businessName} की ओर से कॉल है। क्या अभी बात करना ठीक रहेगा?`,
+    Marathi: `नमस्कार ${firstName}जी, ${businessName} कडून कॉल आहे. आत्ता बोलायला ठीक आहे का?`,
+    English: `Hello ${firstName}, this is a call from ${businessName}. Is now a good time to talk?`,
+    Gujarati: `નમસ્તે ${firstName}જી, ${businessName} તરફથી ફોન છે. શું અત્યારે વાત કરવી અનુકૂળ છે?`,
+    Tamil: `வணக்கம் ${firstName}, ${businessName} சார்பாக அழைக்கிறோம். இப்போது பேசலாமா?`,
+    Telugu: `నమస్కారం ${firstName}, ${businessName} తరఫున కాల్ చేస్తున్నాం. ఇప్పుడు మాట్లాడవచ్చా?`,
+    Kannada: `ನಮಸ್ಕಾರ ${firstName}, ${businessName} ಪರವಾಗಿ ಕರೆ ಮಾಡುತ್ತಿದ್ದೇವೆ. ಈಗ ಮಾತನಾಡಲು ಸಮಯ ಇದೆಯೇ?`,
+    Bengali: `নমস্কার ${firstName}, ${businessName} থেকে ফোন করছি। এখন কথা বলা কি সুবিধাজনক?`,
+  };
+  return greetings[context.language] ?? greetings.Hindi;
+}
 
 const providerStatuses: Record<string, CallStatus> = {
   queued: CallStatus.INITIATED,
@@ -124,6 +146,22 @@ async function placeCall(job: Job<CallJobData>, prisma: PrismaClient, redis: IOR
     paymentStatus: call.customer.paymentStatus,
     preferredLanguage: call.customer.preferredLanguage,
   };
+  try {
+    const greetingText = buildGreetingText(context);
+    const greetingAudio = await prepareSpeech(greetingText, context.language);
+    if (!greetingAudio.length) throw new Error('TTS returned empty greeting audio');
+    context.preparedGreeting = {
+      text: greetingText,
+      audioBase64: greetingAudio.toString('base64'),
+    };
+  } catch (error) {
+    console.error(JSON.stringify({
+      event: 'call_greeting_prebuild_failed',
+      callId: call.id,
+      message: error instanceof Error ? error.message : 'unknown error',
+      fallback: 'generate greeting after call connects',
+    }));
+  }
   let providerCallId: string;
   let providerStatus: string | undefined;
   try {

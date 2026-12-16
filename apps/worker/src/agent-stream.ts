@@ -11,7 +11,7 @@ import {
   PaymentOutcome,
   StructuredAiResponse,
 } from '@ai-calling/payment-workflow';
-import { AgentCallContext } from './call-worker';
+import type { AgentCallContext } from './call-worker';
 import { finalizeCallOutcome } from './call-outcomes';
 
 interface PlivoEvent {
@@ -410,6 +410,16 @@ async function createSpeech(
   });
 }
 
+export async function prepareSpeech(text: string, language: string): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  await createSpeech(text, language, async (audio) => {
+    if (audio.length) chunks.push(audio);
+  });
+  return pcmToMulaw(
+    prepareTtsPcm16(Buffer.concat(chunks), SARVAM_TTS_SAMPLE_RATE),
+  );
+}
+
 async function generateReply(messages: ChatMessage[]): Promise<StructuredAiResponse | null> {
   const apiKey = process.env.SARVAM_API_KEY;
   if (!apiKey) throw new Error('SARVAM_API_KEY is not configured');
@@ -471,6 +481,29 @@ async function sendSpeech(
       pendingMulaw = Buffer.alloc(0);
     }
   });
+}
+
+async function sendPreparedSpeech(
+  audio: Buffer,
+  plivo: WebSocket,
+  generation: number,
+  currentGeneration: () => number,
+) {
+  for (let offset = 0; offset < audio.length; offset += PLIVO_AUDIO_CHUNK_BYTES) {
+    if (generation !== currentGeneration() || plivo.readyState !== WebSocket.OPEN) return;
+    const chunk = audio.subarray(offset, offset + PLIVO_AUDIO_CHUNK_BYTES);
+    await new Promise<void>((resolve, reject) => {
+      plivo.send(JSON.stringify({
+        event: 'playAudio',
+        media: {
+          contentType: 'audio/x-mulaw',
+          sampleRate: PLIVO_SAMPLE_RATE,
+          payload: chunk.toString('base64'),
+        },
+      }), (error) => error ? reject(error) : resolve());
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
 }
 
 function customerData(context: AgentCallContext): Record<string, unknown> {
@@ -666,13 +699,21 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         });
       };
 
-      const reply = (response: StructuredAiResponse, closeAfter = false): Promise<void> => {
+      const reply = (
+        response: StructuredAiResponse,
+        closeAfter = false,
+        preparedAudio?: Buffer,
+      ): Promise<void> => {
         const queuedReply = replyQueue.then(async () => {
           conversationMessages.push({ role: 'assistant', content: response.speech_text });
           aiSpeaking = true;
           aiSpeakingStartedAt = Date.now();
           try {
-            await sendSpeech(response.speech_text, context, plivo, generation, () => generation);
+            if (preparedAudio) {
+              await sendPreparedSpeech(preparedAudio, plivo, generation, () => generation);
+            } else {
+              await sendSpeech(response.speech_text, context, plivo, generation, () => generation);
+            }
           } finally {
             aiSpeaking = false;
             processPendingCustomerSpeech();
@@ -693,6 +734,8 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
       const requestReply = async (
         customerText: string,
         intentHint?: StructuredAiResponse['intent'],
+        preparedResponse?: StructuredAiResponse,
+        preparedAudio?: Buffer,
       ) => {
         const activityGeneration = speechActivityGeneration;
         const prompt = buildSystemPrompt({
@@ -706,7 +749,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           paymentExtensionLimit: extensionLimit,
           flowStage: currentStage,
         });
-        const modelResponse = await generateReply(
+        const modelResponse = preparedResponse ?? await generateReply(
           buildModelMessages(prompt, conversationMessages, customerText),
         );
         const fallbackStage = currentStage === 'WAITING_FOR_CUSTOMER'
@@ -732,7 +775,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         await persistWorkflow(currentStage, result.response, result.completed);
         const timerGeneration = ++silenceTimerGeneration;
         clearSilenceTimer();
-        const replyPromise = reply(result.response, result.completed);
+        const replyPromise = reply(result.response, result.completed, preparedAudio);
         if (!result.completed && result.response.next_action === 'wait') {
           void replyPromise.then(() => {
             if (
@@ -883,6 +926,27 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
       const greetWhenReady = () => {
         if (hasGreeted || !hasStarted || sarvam.readyState !== WebSocket.OPEN) return;
         hasGreeted = true;
+        if (context.preparedGreeting) {
+          const response: StructuredAiResponse = {
+            speech_text: context.preparedGreeting.text,
+            intent: 'GREETING',
+            payment_date: null,
+            payment_reason: null,
+            call_status: 'CONVERSATION_COMPLETED',
+            next_action: 'wait',
+            requires_followup: false,
+          };
+          void requestReply(
+            '',
+            'GREETING',
+            response,
+            Buffer.from(context.preparedGreeting.audioBase64, 'base64'),
+          ).catch((error: unknown) => {
+            console.error(JSON.stringify({ event: 'prepared_voice_greeting_failed', callId, message: error instanceof Error ? error.message : 'unknown error' }));
+            plivo.close(1011, 'Voice greeting failed');
+          });
+          return;
+        }
         void requestReply('Begin the call now with a short, natural introduction.', 'GREETING').catch((error: unknown) => {
           console.error(JSON.stringify({ event: 'voice_greeting_failed', callId, message: error instanceof Error ? error.message : 'unknown error' }));
           plivo.close(1011, 'Voice greeting failed');
