@@ -1,4 +1,4 @@
-import { FormEvent, useState } from 'react';
+import { FormEvent, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiRequest } from '../lib/api';
 import { CustomerImportRow, parseCustomerCsv } from '../lib/customer-import';
@@ -99,6 +99,8 @@ export default function CustomersPage() {
   const [form, setForm] = useState(initialForm);
   const [formError, setFormError] = useState('');
   const [importMessage, setImportMessage] = useState('');
+  const [callMessage, setCallMessage] = useState('');
+  const callInProgress = useRef(false);
 
   const customerQuery = useQuery({
     queryKey: ['customers', search],
@@ -138,6 +140,30 @@ export default function CustomersPage() {
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ['customers'] });
       await queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] });
+    },
+  });
+
+  const callCustomer = useMutation({
+    mutationFn: async (customer: Customer) => {
+      const draft = await apiRequest<{ id: string; recipientCount: number }>('/campaigns', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: `Direct call - ${customer.customerName}`.slice(0, 100),
+          script: 'Politely discuss the customer’s pending payment, understand their situation, and capture any commitment or callback request. Be respectful and do not make promises that require staff approval.',
+          language: customer.preferredLanguage || 'Hindi',
+          customerIds: [customer.id],
+        }),
+      });
+      if (draft.recipientCount !== 1) {
+        throw new Error('The call was not started because the campaign did not contain exactly one customer.');
+      }
+      return apiRequest<{ queuedCalls: number }>(`/campaigns/${draft.id}/start`, { method: 'POST' });
+    },
+    onSuccess: async (result) => {
+      await queryClient.invalidateQueries({ queryKey: ['calls'] });
+      await queryClient.invalidateQueries({ queryKey: ['campaigns'] });
+      await queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] });
+      setCallMessage(`${result.queuedCalls} call queued. Check call history for status.`);
     },
   });
 
@@ -227,6 +253,24 @@ export default function CustomersPage() {
     }
   }
 
+  async function callNow(customer: Customer) {
+    if (callInProgress.current) return;
+    if (customer.consentStatus !== 'CONSENTED') {
+      setCallMessage('Record verified call consent before calling this customer.');
+      return;
+    }
+    if (!window.confirm(`Start an AI call to ${customer.customerName} at ${customer.mobileNumber}?`)) return;
+    callInProgress.current = true;
+    setCallMessage('');
+    try {
+      await callCustomer.mutateAsync(customer);
+    } catch (caught) {
+      setCallMessage(caught instanceof Error ? caught.message : 'Unable to start customer call');
+    } finally {
+      callInProgress.current = false;
+    }
+  }
+
   const customers = customerQuery.data?.items ?? [];
 
   return (
@@ -266,6 +310,7 @@ export default function CustomersPage() {
         </div>
         <p className="mt-2 text-xs text-slate-500">CSV columns: customerName, mobileNumber; optional: email, preferredLanguage, contractNumber, pendingAmount, dueDate, consentStatus. Call consent defaults to consent verified for new customers.</p>
         {importMessage && <p role="status" className={`mt-3 text-sm ${importCustomers.error ? 'text-red-700' : 'text-emerald-700'}`}>{importMessage}</p>}
+        {callMessage && <p role="status" className={`mt-3 text-sm ${callCustomer.error ? 'text-red-700' : 'text-emerald-700'}`}>{callMessage}</p>}
 
         {showForm && (
           <form onSubmit={submit} className="mt-6 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
@@ -352,6 +397,15 @@ export default function CustomersPage() {
                       <td className="px-3 py-3">{customer.dueDate ? new Date(customer.dueDate).toLocaleDateString() : '—'}</td>
                       <td className="px-3 py-3">
                         <div className="flex items-center gap-3">
+                          <button
+                            className="font-medium text-emerald-700 hover:underline disabled:cursor-not-allowed disabled:text-slate-400"
+                            type="button"
+                            onClick={() => void callNow(customer)}
+                            disabled={callCustomer.isPending || customer.consentStatus !== 'CONSENTED'}
+                            title={customer.consentStatus === 'CONSENTED' ? 'Start an AI call now' : 'Verified call consent is required'}
+                          >
+                            {callCustomer.isPending ? 'Calling...' : 'Call now'}
+                          </button>
                           <button className="font-medium text-brand-700 hover:underline" type="button" onClick={() => editCustomer(customer)}>Edit</button>
                           <button className="font-medium text-red-700 hover:underline" type="button" onClick={() => void archive(customer.id)}>Archive</button>
                         </div>
