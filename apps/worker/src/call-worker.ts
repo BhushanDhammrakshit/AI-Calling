@@ -14,6 +14,8 @@ export interface CallJobData {
   businessName: string;
   language: string;
   script: string;
+  contractNumber: string | null;
+  purchaseDescription: string | null;
   pendingAmount: string | null;
   dueDate: string | null;
   customerNotes: string | null;
@@ -134,6 +136,8 @@ async function placeCall(job: Job<CallJobData>, prisma: PrismaClient, redis: IOR
     mobileNumber: call.customer.mobileNumber,
     language: call.campaign.language,
     script: call.campaign.script,
+    contractNumber: call.customer.contractNumber,
+    purchaseDescription: call.customer.purchaseDescription,
     pendingAmount: call.customer.pendingAmount?.toString() ?? null,
     dueDate: call.customer.dueDate?.toISOString() ?? null,
     customerNotes: call.customer.customerNotes,

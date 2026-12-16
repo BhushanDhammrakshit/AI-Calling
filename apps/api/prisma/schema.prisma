@@ -191,6 +191,7 @@ model Customer {
   preferredLanguage String?
   contractNumber    String?
   contractAmount    Decimal?              @db.Decimal(14, 2)
+  purchaseDescription String?
   pendingAmount     Decimal?              @db.Decimal(14, 2)
   dueDate           DateTime?
   paymentStatus     CustomerPaymentStatus @default(PENDING)

@@ -34,13 +34,16 @@ describe('payment reminder conversation workflow', () => {
       customerNameMarathi: 'भूषण',
       dueDate: '2026-12-12',
       daysOverdue: 4,
-      paymentDescription: null,
+      paymentDescription: 'Ayurvedic medicine package',
       businessContact: null,
       todayDate: '2026-12-16',
       todayWeekday: 'बुधवार',
       latestAllowedDate: '2027-01-11',
       previousIntent: 'ACKNOWLEDGEMENT',
-      customerData: {},
+      customerData: {
+        contractNumber: 'CTR-001',
+        purchaseDescription: 'Ayurvedic medicine package',
+      },
       knowledgeBase: '',
       language: 'Marathi',
       currentDate: '2026-12-16',
@@ -51,6 +54,8 @@ describe('payment reminder conversation workflow', () => {
     expect(prompt).toContain('Reply only in Marathi.');
     expect(prompt).toContain('business_name_spoken: "उदाहरण"');
     expect(prompt).toContain('customer_first_name: "भूषण"');
+    expect(prompt).toContain('contract_number: "CTR-001"');
+    expect(prompt).toContain('purchase_description: "Ayurvedic medicine package"');
     expect(prompt).toContain('days_overdue: 4');
     expect(prompt).toContain('latest_allowed_payment_date: "2027-01-11"');
     expect(prompt).toContain('current_stage: "PAYMENT_REMINDER"');

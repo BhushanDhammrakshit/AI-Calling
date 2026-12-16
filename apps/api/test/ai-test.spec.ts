@@ -41,6 +41,7 @@ describe('AiTestService', () => {
     preferredLanguage: 'English',
     contractNumber: 'CTR-42',
     contractAmount: { toString: () => '50000' },
+    purchaseDescription: 'Ayurvedic medicine package',
     pendingAmount: { toString: () => '12500' },
     dueDate: new Date('2026-12-20T00:00:00.000Z'),
     paymentStatus: 'PENDING',

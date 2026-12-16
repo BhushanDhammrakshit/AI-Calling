@@ -21,6 +21,7 @@ interface Customer {
   preferredLanguage: string | null;
   contractNumber: string | null;
   contractAmount: string | null;
+  purchaseDescription: string | null;
   pendingAmount: string | null;
   dueDate: string | null;
   paymentStatus: PaymentStatus;
@@ -44,6 +45,7 @@ interface NewCustomer {
   preferredLanguage: string;
   contractNumber: string;
   contractAmount: string;
+  purchaseDescription: string;
   pendingAmount: string;
   dueDate: string;
   paymentStatus: PaymentStatus;
@@ -59,6 +61,7 @@ interface CustomerPayload {
   preferredLanguage?: string | null;
   contractNumber?: string | null;
   contractAmount?: number | null;
+  purchaseDescription?: string | null;
   pendingAmount?: number | null;
   dueDate?: string | null;
   paymentStatus?: PaymentStatus;
@@ -74,6 +77,7 @@ const initialForm: NewCustomer = {
   preferredLanguage: 'Hindi',
   contractNumber: '',
   contractAmount: '',
+  purchaseDescription: '',
   pendingAmount: '',
   dueDate: '',
   paymentStatus: 'PENDING',
@@ -181,6 +185,7 @@ export default function CustomersPage() {
           preferredLanguage: form.preferredLanguage || null,
           contractNumber: form.contractNumber.trim() || null,
           contractAmount: form.contractAmount ? Number(form.contractAmount) : null,
+          purchaseDescription: form.purchaseDescription.trim() || null,
           pendingAmount: form.pendingAmount ? Number(form.pendingAmount) : null,
           dueDate: form.dueDate || null,
           customerNotes: form.customerNotes.trim() || null,
@@ -201,6 +206,7 @@ export default function CustomersPage() {
       preferredLanguage: customer.preferredLanguage ?? 'Hindi',
       contractNumber: customer.contractNumber ?? '',
       contractAmount: customer.contractAmount ?? '',
+      purchaseDescription: customer.purchaseDescription ?? '',
       pendingAmount: customer.pendingAmount ?? '',
       dueDate: customer.dueDate?.slice(0, 10) ?? '',
       paymentStatus: customer.paymentStatus,
@@ -308,7 +314,7 @@ export default function CustomersPage() {
           <StatCard label="Consent verified" value={customers.filter((customer) => customer.consentStatus === 'CONSENTED').length} />
           <StatCard label="Opted out" value={customers.filter((customer) => customer.consentStatus === 'OPTED_OUT').length} />
         </div>
-        <p className="mt-2 text-xs text-slate-500">CSV columns: customerName, mobileNumber; optional: email, preferredLanguage, contractNumber, pendingAmount, dueDate, consentStatus. Call consent defaults to consent verified for new customers.</p>
+        <p className="mt-2 text-xs text-slate-500">CSV columns: customerName, mobileNumber; optional: email, preferredLanguage, contractNumber, purchaseDescription, pendingAmount, dueDate, consentStatus. Call consent defaults to consent verified for new customers.</p>
         {importMessage && <p role="status" className={`mt-3 text-sm ${importCustomers.error ? 'text-red-700' : 'text-emerald-700'}`}>{importMessage}</p>}
         {callMessage && <p role="status" className={`mt-3 text-sm ${callCustomer.error ? 'text-red-700' : 'text-emerald-700'}`}>{callMessage}</p>}
 
@@ -340,6 +346,9 @@ export default function CustomersPage() {
               </label>
               <label className="text-sm font-medium text-slate-700">Contract amount (INR)
                 <input className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" type="number" min="0" step="0.01" value={form.contractAmount} onChange={(event) => setForm({ ...form, contractAmount: event.target.value })} />
+              </label>
+              <label className="text-sm font-medium text-slate-700">What the customer bought
+                <textarea className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" maxLength={2000} rows={2} value={form.purchaseDescription} onChange={(event) => setForm({ ...form, purchaseDescription: event.target.value })} placeholder="e.g. 2 Ayurveda medicine packages" />
               </label>
               <label className="text-sm font-medium text-slate-700">Pending amount (INR)
                 <input className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" type="number" min="0" step="0.01" value={form.pendingAmount} onChange={(event) => setForm({ ...form, pendingAmount: event.target.value })} />

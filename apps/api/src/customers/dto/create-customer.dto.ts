@@ -30,6 +30,12 @@ export class CreateCustomerDto {
 
   @ApiPropertyOptional()
   @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  purchaseDescription?: string | null;
+
+  @ApiPropertyOptional()
+  @IsOptional()
   @Transform(({ value }) => (value === null || value === undefined ? value : Number(value)))
   @IsNumber()
   @Min(0)

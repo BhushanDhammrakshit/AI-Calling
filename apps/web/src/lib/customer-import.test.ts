@@ -11,6 +11,7 @@ describe('parseCustomerCsv', () => {
       email: 'jane@example.com',
       preferredLanguage: undefined,
       contractNumber: undefined,
+      purchaseDescription: undefined,
       pendingAmount: 1250.5,
       dueDate: undefined,
       consentSource: undefined,

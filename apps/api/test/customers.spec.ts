@@ -9,6 +9,7 @@ describe('customer updates', () => {
       customerName: 'Customer',
       mobileNumber: '+919876543210',
       contractAmount: null,
+      purchaseDescription: null,
       pendingAmount: null,
     });
 
@@ -28,6 +29,7 @@ describe('customer updates', () => {
       mobileNumber: '+919876543210',
       email: null,
       contractAmount: null,
+      purchaseDescription: null,
       pendingAmount: null,
       dueDate: null,
       customerNotes: null,

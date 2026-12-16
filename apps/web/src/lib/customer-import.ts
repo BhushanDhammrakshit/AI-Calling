@@ -4,6 +4,7 @@ export interface CustomerImportRow {
   email?: string;
   preferredLanguage?: string;
   contractNumber?: string;
+  purchaseDescription?: string;
   pendingAmount?: number;
   dueDate?: string;
   consentSource?: string;
@@ -101,6 +102,7 @@ export function parseCustomerCsv(content: string): CustomerImportRow[] {
       email: value('email') || undefined,
       preferredLanguage: value('preferredlanguage') || undefined,
       contractNumber: value('contractnumber') || undefined,
+      purchaseDescription: value('purchasedescription') || undefined,
       pendingAmount,
       dueDate: value('duedate') || undefined,
       consentSource: consentSource || undefined,
