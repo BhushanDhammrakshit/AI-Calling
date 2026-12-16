@@ -1,4 +1,4 @@
-import { Controller, Get, Query, Req } from '@nestjs/common';
+import { Controller, Get, NotFoundException, Param, Query, Req } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Request } from 'express';
 import { PrismaService } from '../prisma/prisma.service';
@@ -31,6 +31,20 @@ export class CallsController {
       },
       orderBy: { createdAt: 'desc' },
       take,
+    });
+  }
+
+  @Get(':callId/ai-turns')
+  async findAiTurns(@Req() req: AuthenticatedRequest, @Param('callId') callId: string) {
+    const call = await this.prisma.call.findFirst({
+      where: { id: callId, tenantId: req.user.tenantId },
+      select: { id: true },
+    });
+    if (!call) throw new NotFoundException('Call not found');
+
+    return this.prisma.callAiTurn.findMany({
+      where: { callId, tenantId: req.user.tenantId },
+      orderBy: { turnNumber: 'asc' },
     });
   }
 }

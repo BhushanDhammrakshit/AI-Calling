@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from 'crypto';
 import { mkdir, writeFile } from 'fs/promises';
 import path from 'path';
-import { CallOutcome, CallStatus, PrismaClient } from '@prisma/client';
+import { CallAiTurnSource, CallOutcome, CallStatus, PrismaClient } from '@prisma/client';
 import IORedis from 'ioredis';
 import { SarvamAIClient, type SarvamAI } from 'sarvamai';
 import WebSocket, { RawData, WebSocketServer } from 'ws';
@@ -45,13 +45,34 @@ interface ChatMessage {
   content: string;
 }
 
+interface ChatRequestConfig {
+  model: string;
+  max_tokens: number;
+  temperature: number;
+  response_format: { type: 'json_object' };
+}
+
 interface LlmAttemptTelemetry {
   requestId: string | null;
   finishReason: string | null;
   rawContentLength: number;
   content: string;
-  reasoningContent: string;
   fallbackUsed: boolean;
+}
+
+interface CallAiTurnAudit {
+  source: CallAiTurnSource;
+  dialogueStage: string;
+  customerInput: string | null;
+  promptContext?: Record<string, unknown>;
+  systemPrompt?: string;
+  requestMessages?: ChatMessage[];
+  requestConfig?: ChatRequestConfig;
+  modelAttempts?: LlmAttemptTelemetry[];
+  structuredResponse?: StructuredAiResponse | null;
+  modelName?: string;
+  generationError?: string;
+  fallbackUsed?: boolean;
 }
 
 interface NormalizedSarvamEvent {
@@ -191,6 +212,12 @@ function configuredSttLanguage(
 
 function parseJson<T>(raw: RawData): T {
   return JSON.parse(raw.toString()) as T;
+}
+
+function stringifyPromptLog(value: unknown): string | null {
+  return value === undefined || value === null
+    ? null
+    : JSON.stringify(value, null, 2);
 }
 
 function verifySignature(callId: string, signature: string): boolean {
@@ -560,9 +587,17 @@ export async function generateReply(
   messages: ChatMessage[],
   callId: string,
   onAttempt?: (telemetry: LlmAttemptTelemetry) => void,
+  onRequestConfig?: (config: ChatRequestConfig) => void,
 ): Promise<StructuredAiResponse | null> {
   const apiKey = process.env.SARVAM_API_KEY;
   if (!apiKey) throw new Error('SARVAM_API_KEY is not configured');
+  const requestConfig: ChatRequestConfig = {
+    model: process.env.SARVAM_CHAT_MODEL ?? 'sarvam-105b-conversations',
+    max_tokens: getConfiguredNumber('SARVAM_CHAT_MAX_TOKENS', 1200, 300),
+    temperature: 0.3,
+    response_format: { type: 'json_object' },
+  };
+  onRequestConfig?.(requestConfig);
   const attempt = async (attemptNumber: number): Promise<StructuredAiResponse | null> => {
     const response = await fetch('https://api.sarvam.ai/v2/chat/completions', {
       method: 'POST',
@@ -571,11 +606,8 @@ export async function generateReply(
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        model: process.env.SARVAM_CHAT_MODEL ?? 'sarvam-105b-conversations',
+        ...requestConfig,
         messages,
-        max_tokens: getConfiguredNumber('SARVAM_CHAT_MAX_TOKENS', 1200, 300),
-        temperature: 0.3,
-        response_format: { type: 'json_object' },
       }),
       signal: AbortSignal.timeout(20_000),
     });
@@ -591,9 +623,6 @@ export async function generateReply(
     const rawContent = typeof choice?.message?.content === 'string'
       ? choice.message.content
       : '';
-    const reasoningContent = typeof choice?.message?.reasoning_content === 'string'
-      ? choice.message.reasoning_content
-      : '';
     const content = rawContent.trim();
     const parsed = content ? parseStructuredAiResponse(content) : null;
     const telemetry: LlmAttemptTelemetry = {
@@ -601,7 +630,6 @@ export async function generateReply(
       finishReason: choice?.finish_reason ?? null,
       rawContentLength: rawContent.length,
       content: rawContent,
-      reasoningContent,
       fallbackUsed: parsed === null,
     };
     console.info(JSON.stringify({
@@ -973,6 +1001,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
       }
       let streamSid = '';
       let generation = 0;
+      let aiTurnNumber = 0;
       let hasStarted = false;
       let hasGreeted = false;
       let replyQueue = Promise.resolve();
@@ -1058,12 +1087,50 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         });
       };
 
+      const persistAiTurn = async (
+        response: StructuredAiResponse,
+        audit: CallAiTurnAudit,
+      ) => {
+        aiTurnNumber += 1;
+        await prisma.callAiTurn.create({
+          data: {
+            tenantId: context.tenantId,
+            callId,
+            turnNumber: aiTurnNumber,
+            source: audit.source,
+            dialogueStage: audit.dialogueStage,
+            customerInput: audit.customerInput,
+            promptContextJson: stringifyPromptLog(audit.promptContext),
+            systemPrompt: audit.systemPrompt ?? null,
+            requestMessagesJson: stringifyPromptLog(audit.requestMessages),
+            modelConfigJson: stringifyPromptLog(audit.requestConfig),
+            modelAttemptsJson: stringifyPromptLog(audit.modelAttempts),
+            structuredResponseJson: stringifyPromptLog(audit.structuredResponse),
+            spokenResponse: response.speech_text,
+            modelName: audit.modelName ?? null,
+            generationError: audit.generationError ?? null,
+            fallbackUsed: audit.fallbackUsed ?? false,
+          },
+        });
+      };
+
+      const ruleAudit = (
+        dialogueStage: string,
+        customerInput: string | null,
+      ): CallAiTurnAudit => ({
+        source: CallAiTurnSource.RULE,
+        dialogueStage,
+        customerInput,
+      });
+
       const reply = (
         response: StructuredAiResponse,
+        audit: CallAiTurnAudit,
         closeAfter = false,
         preparedAudio?: Buffer,
       ): Promise<void> => {
         const queuedReply = replyQueue.then(async () => {
+          await persistAiTurn(response, audit);
           conversationMessages.push({ role: 'assistant', content: response.speech_text });
           aiSpeaking = true;
           try {
@@ -1137,7 +1204,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           followUpReason = 'Customer did not respond.';
           silenceTimerGeneration += 1;
           void persistWorkflow(currentStage, response, true, CallOutcome.NO_RESPONSE)
-            .then(() => reply(response, true))
+            .then(() => reply(response, ruleAudit('NO_RESPONSE', null), true))
             .catch((error: unknown) => {
               console.error(JSON.stringify({
                 event: 'no_response_persistence_failed',
@@ -1202,11 +1269,11 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           clearSilenceTimer();
           await persistWorkflow(currentStage, response, true);
           logTurn(response, false);
-          await reply(response, true);
+          await reply(response, ruleAudit('WRONG_RECIPIENT', customerText), true);
           return;
         }
 
-        const prompt = buildSystemPrompt({
+        const promptContext = {
           businessName: context.businessName,
           customerData: customerData(context),
           knowledgeBase: context.script,
@@ -1217,23 +1284,34 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           }),
           paymentExtensionLimit: extensionLimit,
           flowStage: currentStage,
-        });
+        };
+        const prompt = buildSystemPrompt(promptContext);
         let modelResponse: StructuredAiResponse | null = preparedResponse ?? null;
         let llmTelemetry: LlmAttemptTelemetry | undefined;
+        const modelAttempts: LlmAttemptTelemetry[] = [];
+        let requestMessages: ChatMessage[] | undefined;
+        let requestConfig: ChatRequestConfig | undefined;
+        let generationError: string | undefined;
         if (!modelResponse) {
+          requestMessages = buildModelMessages(prompt, conversationMessages, customerText);
           try {
             modelResponse = await generateReply(
-              buildModelMessages(prompt, conversationMessages, customerText),
+              requestMessages,
               callId,
               (telemetry) => {
                 llmTelemetry = telemetry;
+                modelAttempts.push(telemetry);
+              },
+              (config) => {
+                requestConfig = config;
               },
             );
           } catch (error) {
+            generationError = error instanceof Error ? error.message : 'unknown error';
             console.error(JSON.stringify({
               event: 'voice_model_generation_failed',
               callId,
-              message: error instanceof Error ? error.message : 'unknown error',
+              message: generationError,
             }));
           }
         }
@@ -1289,6 +1367,28 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           followUpReason = result.followUpReason;
           paymentClaimedPaid = result.paymentClaimedPaid;
         }
+        const audit: CallAiTurnAudit = {
+          source: preparedResponse
+            ? CallAiTurnSource.PREPARED
+            : fallbackUsed
+              ? CallAiTurnSource.FALLBACK
+              : CallAiTurnSource.MODEL,
+          dialogueStage: stateBefore,
+          customerInput: customerText || null,
+          ...(requestMessages
+            ? {
+                promptContext,
+                systemPrompt: prompt,
+                requestMessages,
+                requestConfig,
+                modelName: requestConfig?.model,
+                modelAttempts,
+              }
+            : {}),
+          structuredResponse: modelResponse,
+          generationError,
+          fallbackUsed,
+        };
         if (completed) {
           endRequested = true;
           callHangupReason = callHangupReason || response.call_status;
@@ -1296,7 +1396,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         await persistWorkflow(currentStage, response, completed);
         logTurn(response, fallbackUsed, llmTelemetry);
         clearSilenceTimer();
-        await reply(response, completed, preparedAudio);
+        await reply(response, audit, completed, preparedAudio);
         if (!completed && response.next_action === 'wait') {
           armSilenceTimer(activityGeneration, currentStage);
         }
@@ -1390,7 +1490,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           turnLocked = true;
           void persistWorkflow(currentStage, response, completed)
             .then(async () => {
-              await reply(response, completed);
+              await reply(response, ruleAudit('UNCLEAR_RESPONSE', text), completed);
               if (!completed) armSilenceTimer(speechActivityGeneration, currentStage);
             })
             .catch((error: unknown) => {
@@ -1451,7 +1551,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           callHangupReason = callHangupReason || response.call_status;
           turnLocked = true;
           void persistWorkflow(currentStage, response, true)
-            .then(() => reply(response, true))
+            .then(() => reply(response, ruleAudit('OPT_OUT', customerText), true))
             .catch((error: unknown) => {
               console.error(JSON.stringify({
                 event: 'call_opt_out_hangup_failed',
@@ -1606,7 +1706,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         followUpReason = 'Speech provider failed during the call.';
         try {
           await persistWorkflow(currentStage, response, true, CallOutcome.PROVIDER_FAILED);
-          await reply(response, true);
+          await reply(response, ruleAudit('PROVIDER_FAILED', null), true);
         } catch (error) {
           console.error(JSON.stringify({
             event: 'provider_failure_apology_failed',

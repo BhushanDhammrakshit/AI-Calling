@@ -106,13 +106,32 @@ describe('Sarvam chat output recovery', () => {
         next_action: 'wait',
         requires_followup: false,
       })));
+    const requestConfigs: Array<{
+      model: string;
+      max_tokens: number;
+      temperature: number;
+      response_format: { type: 'json_object' };
+    }> = [];
 
     const result = await generateReply(
       [{ role: 'user', content: 'I need time' }],
       'call-test',
+      undefined,
+      (config) => requestConfigs.push(config),
     );
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(requestConfigs[0]).toEqual(expect.objectContaining({
+      model: process.env.SARVAM_CHAT_MODEL ?? 'sarvam-105b-conversations',
+      max_tokens: expect.any(Number),
+      temperature: 0.3,
+      response_format: { type: 'json_object' },
+    }));
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual(expect.objectContaining({
+      messages: [{ role: 'user', content: 'I need time' }],
+      model: process.env.SARVAM_CHAT_MODEL ?? 'sarvam-105b-conversations',
+      max_tokens: requestConfigs[0].max_tokens,
+    }));
     expect(result?.speech_text).toBe('I understand. When can you pay?');
     expect(result?.speech_text).not.toContain('private reasoning');
   });

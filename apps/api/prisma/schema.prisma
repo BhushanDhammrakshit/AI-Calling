@@ -67,6 +67,13 @@ enum CallOutcome {
   CONVERSATION_COMPLETED
 }
 
+enum CallAiTurnSource {
+  MODEL
+  PREPARED
+  RULE
+  FALLBACK
+}
+
 enum ConversationStage {
   GREETING
   WAITING_FOR_CUSTOMER
@@ -252,10 +259,36 @@ model Call {
   createdAt       DateTime            @default(now())
   followUps       FollowUp[]
   commitments     PaymentCommitment[]
+  aiTurns         CallAiTurn[]
 
   @@index([tenantId, createdAt])
   @@index([tenantId, status])
   @@index([tenantId, customerId])
+}
+
+model CallAiTurn {
+  id                     String           @id @default(cuid())
+  tenantId               String
+  callId                 String
+  call                   Call             @relation(fields: [callId], references: [id], onDelete: Cascade)
+  turnNumber             Int
+  source                 CallAiTurnSource
+  dialogueStage          String
+  customerInput          String?          @db.Text
+  promptContextJson      String?          @db.Text
+  systemPrompt           String?          @db.Text
+  requestMessagesJson    String?          @db.Text
+  modelAttemptsJson      String?          @db.Text
+  structuredResponseJson String?          @db.Text
+  spokenResponse         String           @db.Text
+  modelName              String?
+  modelConfigJson        String?          @db.Text
+  generationError        String?          @db.Text
+  fallbackUsed           Boolean          @default(false)
+  createdAt              DateTime         @default(now())
+
+  @@unique([callId, turnNumber])
+  @@index([tenantId, callId, turnNumber])
 }
 
 model FollowUp {
