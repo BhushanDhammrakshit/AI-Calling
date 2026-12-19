@@ -37,6 +37,15 @@ API documentation: `http://localhost:3001/docs`
 
 Frontend: `http://localhost:5173`
 
+## Deploy the frontend to Vercel
+
+1. Import this repository into Vercel and leave the **Root Directory** set to the repository root (`.`). The root npm workspace and `package-lock.json` are needed to install and build the frontend.
+2. Set the project environment variable `VITE_API_URL` to the public API base URL, including `/api` and with no trailing slash (for example, `https://api.example.com/api`). This value is bundled into the frontend at build time.
+3. Deploy. The root `vercel.json` builds `@ai-calling/web`, publishes `apps/web/dist`, and routes frontend paths to the SPA entry point.
+4. Add the deployed Vercel origin (for example, `https://your-project.vercel.app`) to the API's `CORS_ORIGIN`. If using Vercel preview deployments, configure their origins too.
+
+The frontend deployment does not host the API, database, or worker. Deploy those separately and do not put server-side secrets in `VITE_*` variables.
+
 ## MVP workflows
 
 - Register and sign in at `/register` and `/login`.

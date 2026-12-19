@@ -1,0 +1,10 @@
+{
+  "buildCommand": "npm run build --workspace=@ai-calling/web",
+  "outputDirectory": "apps/web/dist",
+  "rewrites": [
+    {
+      "source": "/(.*)",
+      "destination": "/index.html"
+    }
+  ]
+}
