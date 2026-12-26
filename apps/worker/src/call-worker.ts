@@ -1,6 +1,7 @@
 import { CallStatus, PrismaClient } from '@prisma/client';
 import { Job, Worker } from 'bullmq';
 import { createHmac } from 'crypto';
+import { performance } from 'node:perf_hooks';
 import IORedis from 'ioredis';
 import { prepareSpeech } from './agent-stream';
 import { buildCallOpeningText, buildPaymentCallDateContext } from './voice-dialogue';
@@ -106,6 +107,17 @@ async function completeCampaignIfFinished(
 
 async function placeCall(job: Job<CallJobData>, prisma: PrismaClient, redis: IORedis) {
   const data = job.data;
+  const callStartedAt = performance.now();
+  const logCallTiming = (event: string, details: Record<string, unknown> = {}) => {
+    console.info(JSON.stringify({
+      event,
+      callId: data.callId,
+      timestamp: new Date().toISOString(),
+      elapsedMs: Math.round(performance.now() - callStartedAt),
+      ...details,
+    }));
+  };
+  logCallTiming('call_worker_job_started');
   const call = await prisma.call.findFirst({
     where: { id: data.callId, tenantId: data.tenantId },
     include: { customer: true, campaign: true, tenant: true },
@@ -144,6 +156,8 @@ async function placeCall(job: Job<CallJobData>, prisma: PrismaClient, redis: IOR
     paymentStatus: call.customer.paymentStatus,
     preferredLanguage: call.customer.preferredLanguage,
   };
+  const greetingPrebuildStartedAt = performance.now();
+  logCallTiming('call_greeting_prebuild_started');
   try {
     const timeZone = context.language === 'Marathi'
       ? 'Asia/Kolkata'
@@ -168,10 +182,17 @@ async function placeCall(job: Job<CallJobData>, prisma: PrismaClient, redis: IOR
       text: greetingText,
       audioBase64: greetingAudio.toString('base64'),
     };
+    logCallTiming('call_greeting_prebuild_completed', {
+      durationMs: Math.round(performance.now() - greetingPrebuildStartedAt),
+      audioBytes: greetingAudio.length,
+    });
   } catch (error) {
     console.error(JSON.stringify({
       event: 'call_greeting_prebuild_failed',
       callId: call.id,
+      timestamp: new Date().toISOString(),
+      durationMs: Math.round(performance.now() - greetingPrebuildStartedAt),
+      elapsedMs: Math.round(performance.now() - callStartedAt),
       message: error instanceof Error ? error.message : 'unknown error',
       fallback: 'generate greeting after call connects',
     }));
@@ -179,7 +200,13 @@ async function placeCall(job: Job<CallJobData>, prisma: PrismaClient, redis: IOR
   let providerCallId: string;
   let providerStatus: string | undefined;
   try {
+    const redisWriteStartedAt = performance.now();
+    logCallTiming('call_context_cache_write_started');
     await redis.set(`agent-call:${call.id}`, JSON.stringify(context), 'EX', 14_400);
+    logCallTiming('call_context_cache_write_completed', {
+      durationMs: Math.round(performance.now() - redisWriteStartedAt),
+      preparedGreeting: Boolean(context.preparedGreeting),
+    });
     await prisma.call.update({
       where: { id: call.id },
       data: { status: CallStatus.INITIATED, initiatedAt: new Date() },
@@ -200,6 +227,8 @@ async function placeCall(job: Job<CallJobData>, prisma: PrismaClient, redis: IOR
     const credentials = Buffer.from(
       `${authId}:${requiredEnv('PLIVO_AUTH_TOKEN')}`,
     ).toString('base64');
+    const providerRequestStartedAt = performance.now();
+    logCallTiming('plivo_call_request_started');
     const response = await fetch(endpoint, {
       method: 'POST',
       headers: {
@@ -210,6 +239,10 @@ async function placeCall(job: Job<CallJobData>, prisma: PrismaClient, redis: IOR
       signal: AbortSignal.timeout(15_000),
     });
     const responseText = await response.text();
+    logCallTiming('plivo_call_request_responded', {
+      durationMs: Math.round(performance.now() - providerRequestStartedAt),
+      statusCode: response.status,
+    });
     if (!response.ok) {
       throw new Error(`Plivo returned HTTP ${response.status}`);
     }
@@ -224,6 +257,9 @@ async function placeCall(job: Job<CallJobData>, prisma: PrismaClient, redis: IOR
     providerStatus = 'queued';
     if (!providerCallId) throw new Error('Plivo response did not include a request UUID');
   } catch (error) {
+    logCallTiming('plivo_call_request_failed', {
+      message: error instanceof Error ? error.message : 'unknown error',
+    });
     await redis.del(`agent-call:${call.id}`);
     await prisma.call.update({
       where: { id: call.id },

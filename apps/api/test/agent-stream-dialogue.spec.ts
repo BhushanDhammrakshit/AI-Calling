@@ -1,9 +1,11 @@
+import { EventEmitter } from 'node:events';
 import {
   applyConversationTurn,
   resolvePaymentDate,
   StructuredAiResponse,
 } from '@ai-calling/payment-workflow';
 import {
+  createPlivoMessageBuffer,
   fallbackStructuredResponse,
   generateReply,
 } from '../../worker/src/agent-stream';
@@ -82,6 +84,44 @@ describe('AgentStream transcript turns', () => {
     expect(isWrongRecipientResponse('This is the wrong number')).toBe(true);
     expect(isWrongRecipientResponse('हा माझा नंबर नाही')).toBe(true);
     expect(isWrongRecipientResponse('I need some more time')).toBe(false);
+  });
+});
+
+describe('AgentStream startup message buffering', () => {
+  it('replays Plivo messages received before the stream handler is ready', () => {
+    const plivo = new EventEmitter();
+    const received: string[] = [];
+    const activate = createPlivoMessageBuffer(
+      plivo,
+      (raw) => received.push(raw.toString()),
+      jest.fn(),
+    );
+
+    plivo.emit('message', Buffer.from('start'));
+    expect(received).toEqual([]);
+
+    expect(activate()).toBe(1);
+    expect(received).toEqual(['start']);
+
+    plivo.emit('message', Buffer.from('media'));
+    expect(received).toEqual(['start', 'media']);
+  });
+
+  it('reports when the bounded startup message buffer fills', () => {
+    const plivo = new EventEmitter();
+    const onOverflow = jest.fn();
+    const activate = createPlivoMessageBuffer(
+      plivo,
+      jest.fn(),
+      onOverflow,
+      1,
+    );
+
+    plivo.emit('message', Buffer.from('start'));
+    plivo.emit('message', Buffer.from('media'));
+
+    expect(onOverflow).toHaveBeenCalledWith(1);
+    expect(activate()).toBe(1);
   });
 });
 

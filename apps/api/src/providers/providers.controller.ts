@@ -1,5 +1,6 @@
 import { BadRequestException, Body, Controller, Header, Post, Query, Req, UnauthorizedException } from '@nestjs/common';
 import { createHmac } from 'crypto';
+import { performance } from 'node:perf_hooks';
 import { Request } from 'express';
 import { PrismaService } from '../prisma/prisma.service';
 import { Public } from '../auth/public.decorator';
@@ -49,8 +50,14 @@ export class ProvidersController {
     @Query('callId') callId: string,
     @Body() body: Record<string, unknown>,
   ): string {
+    const startedAt = performance.now();
     if (!callId) throw new BadRequestException('Answer webhook is missing a call ID');
     this.verifyWebhook(request, body);
+    console.info(JSON.stringify({
+      event: 'plivo_answer_webhook_received',
+      callId,
+      timestamp: new Date().toISOString(),
+    }));
     const streamUrl = new URL(process.env.AGENTSTREAM_PUBLIC_URL ?? '');
     const streamSignature = createHmac('sha256', process.env.AGENTSTREAM_SECRET ?? '')
       .update(callId)
@@ -58,7 +65,7 @@ export class ProvidersController {
     streamUrl.searchParams.set('callId', callId);
     streamUrl.searchParams.set('signature', streamSignature);
 
-    return [
+    const response = [
       '<?xml version="1.0" encoding="UTF-8"?>',
       '<Response>',
       '  <Stream bidirectional="true" keepCallAlive="true" contentType="audio/x-mulaw;rate=8000">',
@@ -66,6 +73,13 @@ export class ProvidersController {
       '  </Stream>',
       '</Response>',
     ].join('');
+    console.info(JSON.stringify({
+      event: 'plivo_answer_webhook_responded',
+      callId,
+      timestamp: new Date().toISOString(),
+      durationMs: Math.round(performance.now() - startedAt),
+    }));
+    return response;
   }
 
   @Public()
