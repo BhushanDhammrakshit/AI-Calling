@@ -120,6 +120,32 @@ describe('ProvidersController', () => {
     expect(xml).toContain('wss://agent.example.com/agent?callId=call-1&amp;signature=');
   });
 
+  it('signs STT language metadata into the AgentStream URL', () => {
+    const path = '/api/providers/plivo/answer?callId=call-1&sttLanguageCode=mr-IN';
+    const nonce = 'answer-language-nonce';
+    const body = { CallUUID: 'provider-call-1' };
+    const signature = signV3(
+      `https://api.example.com${path}`,
+      nonce,
+      'test-auth-token',
+      body,
+    );
+    const controller = new ProvidersController({} as never);
+    const request = requestWithHeaders(path, {
+      'x-plivo-signature-v3': signature,
+      'x-plivo-signature-v3-nonce': nonce,
+    });
+
+    const xml = controller.answer(request, 'call-1', body, 'mr-IN');
+    const sttSignature = createHmac('sha256', process.env.AGENTSTREAM_SECRET ?? '')
+      .update('call-1')
+      .update('\0')
+      .update('mr-IN')
+      .digest('hex');
+
+    expect(xml).toContain(`sttLanguageCode=mr-IN&amp;sttSignature=${sttSignature}`);
+  });
+
   it('rejects an invalid answer signature', () => {
     const controller = new ProvidersController({} as never);
     const request = requestWithHeaders('/api/providers/plivo/answer?callId=call-1', {

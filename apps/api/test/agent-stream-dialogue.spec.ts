@@ -90,10 +90,13 @@ describe('AgentStream transcript turns', () => {
 describe('AgentStream startup message buffering', () => {
   it('replays Plivo messages received before the stream handler is ready', () => {
     const plivo = new EventEmitter();
-    const received: string[] = [];
+    const received: Array<{ message: string; bufferedMessageCount: number }> = [];
     const activate = createPlivoMessageBuffer(
       plivo,
-      (raw) => received.push(raw.toString()),
+      (raw, _receivedAt, bufferedMessageCount) => received.push({
+        message: raw.toString(),
+        bufferedMessageCount,
+      }),
       jest.fn(),
     );
 
@@ -101,10 +104,13 @@ describe('AgentStream startup message buffering', () => {
     expect(received).toEqual([]);
 
     expect(activate()).toBe(1);
-    expect(received).toEqual(['start']);
+    expect(received).toEqual([{ message: 'start', bufferedMessageCount: 1 }]);
 
     plivo.emit('message', Buffer.from('media'));
-    expect(received).toEqual(['start', 'media']);
+    expect(received).toEqual([
+      { message: 'start', bufferedMessageCount: 1 },
+      { message: 'media', bufferedMessageCount: 0 },
+    ]);
   });
 
   it('reports when the bounded startup message buffer fills', () => {

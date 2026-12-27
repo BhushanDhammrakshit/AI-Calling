@@ -40,7 +40,7 @@ interface PlivoMessageSource {
 
 export function createPlivoMessageBuffer(
   plivo: PlivoMessageSource,
-  handler: (raw: RawData, receivedAt: number) => void,
+  handler: (raw: RawData, receivedAt: number, bufferedMessageCount: number) => void,
   onOverflow: (bufferedMessages: number) => void,
   maxMessages = 256,
 ): () => number {
@@ -50,7 +50,7 @@ export function createPlivoMessageBuffer(
 
   plivo.on('message', (raw) => {
     if (ready) {
-      handler(raw, performance.now());
+      handler(raw, performance.now(), 0);
       return;
     }
     if (overflowed) return;
@@ -67,7 +67,7 @@ export function createPlivoMessageBuffer(
     ready = true;
     const bufferedMessages = messages.splice(0);
     for (const message of bufferedMessages) {
-      handler(message.raw, message.receivedAt);
+      handler(message.raw, message.receivedAt, bufferedMessages.length);
     }
     return bufferedMessages.length;
   };
@@ -108,7 +108,7 @@ interface CallAiTurnAudit {
   source: CallAiTurnSource;
   dialogueStage: string;
   customerInput: string | null;
-  promptContext?: Record<string, unknown>;
+  promptContext?: Parameters<typeof buildSystemPrompt>[0];
   systemPrompt?: string;
   requestMessages?: ChatMessage[];
   requestConfig?: ChatRequestConfig;
@@ -264,12 +264,27 @@ function stringifyPromptLog(value: unknown): string | null {
     : JSON.stringify(value, null, 2);
 }
 
-function verifySignature(callId: string, signature: string): boolean {
+function verifySignature(
+  callId: string,
+  signature: string,
+  sttLanguageCode: string | null,
+  sttSignature: string | null,
+): boolean {
   const secret = process.env.AGENTSTREAM_SECRET;
   if (!secret) return false;
   const expected = createHmac('sha256', secret).update(callId).digest();
   const supplied = Buffer.from(signature, 'hex');
-  return expected.length === supplied.length && timingSafeEqual(expected, supplied);
+  if (expected.length !== supplied.length || !timingSafeEqual(expected, supplied)) return false;
+  if (sttLanguageCode === null) return sttSignature === null;
+  if (!sttSignature) return false;
+  const expectedStt = createHmac('sha256', secret)
+    .update(callId)
+    .update('\0')
+    .update(sttLanguageCode)
+    .digest();
+  const suppliedStt = Buffer.from(sttSignature, 'hex');
+  return expectedStt.length === suppliedStt.length
+    && timingSafeEqual(expectedStt, suppliedStt);
 }
 
 function isOptOut(text: string): boolean {
@@ -919,7 +934,9 @@ async function hangupPlivoCall(
   console.info(JSON.stringify({ event: 'call_hangup_requested', callId, reason }));
 }
 
-function startSarvamSocket(context: AgentCallContext): Promise<SarvamConnection> {
+function startSarvamSocket(
+  context: Pick<AgentCallContext, 'tenantSttLanguageCode'>,
+): Promise<SarvamConnection> {
   const apiKey = process.env.SARVAM_API_KEY;
   if (!apiKey) throw new Error('SARVAM_API_KEY is not configured');
   const model = process.env.SARVAM_STT_MODEL ?? 'saaras:v4';
@@ -1045,6 +1062,110 @@ function startSarvamSocket(context: AgentCallContext): Promise<SarvamConnection>
   })();
 }
 
+interface PreparedCallStt {
+  connection: SarvamConnection;
+  ageMs: number;
+}
+
+interface PreparedCallSttEntry {
+  connection: Promise<SarvamConnection | undefined>;
+  expiresAt: number;
+  expiryTimer: NodeJS.Timeout;
+  connectedAt?: number;
+}
+
+const preparedCallStt = new Map<string, PreparedCallSttEntry>();
+const maxPreparedCallStt = 16;
+const preparedCallSttTtlMs = 60_000;
+
+export function prewarmCallStt(callId: string, context: AgentCallContext): boolean {
+  if (preparedCallStt.has(callId)) return true;
+  if (preparedCallStt.size >= maxPreparedCallStt) {
+    console.warn(JSON.stringify({
+      event: 'sarvam_stt_preconnect_skipped',
+      callId,
+      timestamp: new Date().toISOString(),
+      reason: 'preconnect_capacity_reached',
+      capacity: maxPreparedCallStt,
+    }));
+    return false;
+  }
+
+  const startedAt = performance.now();
+  console.info(JSON.stringify({
+    event: 'sarvam_stt_preconnect_started',
+    callId,
+    timestamp: new Date().toISOString(),
+  }));
+
+  let entry: PreparedCallSttEntry;
+  const connection = Promise.resolve()
+    .then(() => startSarvamSocket(context))
+    .then((socket) => {
+      entry.connectedAt = performance.now();
+      console.info(JSON.stringify({
+        event: 'sarvam_stt_preconnect_opened',
+        callId,
+        timestamp: new Date().toISOString(),
+        durationMs: Math.round(entry.connectedAt - startedAt),
+      }));
+      return socket;
+    })
+    .catch((error: unknown) => {
+      console.error(JSON.stringify({
+        event: 'sarvam_stt_preconnect_failed',
+        callId,
+        timestamp: new Date().toISOString(),
+        durationMs: Math.round(performance.now() - startedAt),
+        message: error instanceof Error ? error.message : 'unknown error',
+      }));
+      return undefined;
+    });
+  const expiresAt = Date.now() + preparedCallSttTtlMs;
+  const expiryTimer = setTimeout(() => {
+    if (preparedCallStt.get(callId) !== entry) return;
+    preparedCallStt.delete(callId);
+    console.info(JSON.stringify({
+      event: 'sarvam_stt_preconnect_expired',
+      callId,
+      timestamp: new Date().toISOString(),
+      ttlMs: preparedCallSttTtlMs,
+    }));
+    void connection.then((socket) => socket?.close());
+  }, preparedCallSttTtlMs);
+  expiryTimer.unref();
+  entry = { connection, expiresAt, expiryTimer };
+  preparedCallStt.set(callId, entry);
+  return true;
+}
+
+export async function takePrewarmedCallStt(callId: string): Promise<PreparedCallStt | undefined> {
+  const entry = preparedCallStt.get(callId);
+  if (!entry) return undefined;
+  preparedCallStt.delete(callId);
+  clearTimeout(entry.expiryTimer);
+
+  const connection = await entry.connection;
+  if (!connection || connection.readyState !== WebSocket.OPEN) {
+    connection?.close();
+    return undefined;
+  }
+  return {
+    connection,
+    ageMs: entry.connectedAt
+      ? Math.round(performance.now() - entry.connectedAt)
+      : Math.round(performance.now() - (entry.expiresAt - preparedCallSttTtlMs)),
+  };
+}
+
+export function discardPrewarmedCallStt(callId: string): void {
+  const entry = preparedCallStt.get(callId);
+  if (!entry) return;
+  preparedCallStt.delete(callId);
+  clearTimeout(entry.expiryTimer);
+  void entry.connection.then((connection) => connection?.close());
+}
+
 export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): WebSocketServer {
   const port = Number(process.env.PORT ?? process.env.AGENTSTREAM_PORT ?? 3002);
   const server = new WebSocketServer({
@@ -1058,10 +1179,15 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
     const requestUrl = new URL(request.url ?? '/', `http://${request.headers.host ?? 'localhost'}`);
     const callId = requestUrl.searchParams.get('callId') ?? '';
     const signature = requestUrl.searchParams.get('signature') ?? '';
-    if (!verifySignature(callId, signature)) {
+    const sttLanguageCodeParameter = requestUrl.searchParams.get('sttLanguageCode');
+    const sttSignature = requestUrl.searchParams.get('sttSignature');
+    if (!verifySignature(callId, signature, sttLanguageCodeParameter, sttSignature)) {
       plivo.close(1008, 'Invalid stream authorization');
       return;
     }
+    const sttLanguageCode = sttLanguageCodeParameter && sttLanguageCodeParameter !== '__default__'
+      ? sttLanguageCodeParameter
+      : undefined;
 
     const streamConnectedAt = performance.now();
     const logStreamTiming = (event: string, details: Record<string, unknown> = {}) => {
@@ -1075,10 +1201,15 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
     };
     logStreamTiming('agent_stream_connected');
 
-    let handleReadyPlivoMessage: (raw: RawData, receivedAt: number) => void = () => {};
+    let handleReadyPlivoMessage: (
+      raw: RawData,
+      receivedAt: number,
+      bufferedMessageCount?: number,
+    ) => void = () => {};
     const activatePlivoMessageBuffer = createPlivoMessageBuffer(
       plivo,
-      (raw, receivedAt) => handleReadyPlivoMessage(raw, receivedAt),
+      (raw, receivedAt, bufferedMessageCount) =>
+        handleReadyPlivoMessage(raw, receivedAt, bufferedMessageCount),
       (bufferedMessages) => {
         logStreamTiming('plivo_early_message_buffer_full', { bufferedMessages });
         plivo.close(1013, 'Stream setup is taking too long');
@@ -1087,34 +1218,63 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
 
     const contextLookupStartedAt = performance.now();
     logStreamTiming('call_context_lookup_started');
-    void redis.get(`agent-call:${callId}`).then(async (serializedContext) => {
+    const contextPromise = redis.get(`agent-call:${callId}`).then((serializedContext) => {
       logStreamTiming('call_context_lookup_completed', {
         durationMs: Math.round(performance.now() - contextLookupStartedAt),
         contextFound: Boolean(serializedContext),
+        contextBytes: serializedContext ? Buffer.byteLength(serializedContext) : 0,
       });
-      if (!serializedContext) {
-        logStreamTiming('agent_call_context_missing');
-        plivo.close(1008, 'Call context expired');
-        return;
+      return serializedContext;
+    });
+    const sttStartupPromise = takePrewarmedCallStt(callId).then(async (prewarmedStt) => {
+      if (prewarmedStt) return { prewarmedStt, connection: prewarmedStt.connection };
+      if (sttLanguageCodeParameter === null) {
+        return { prewarmedStt: undefined, connection: undefined };
       }
-      if (plivo.readyState !== WebSocket.OPEN) return;
 
-      const context = JSON.parse(serializedContext) as AgentCallContext;
       const sttConnectionStartedAt = performance.now();
       logStreamTiming('sarvam_stt_connection_started', {
         mode: process.env.SARVAM_STT_MODE ?? 'legacy',
+        fallback: 'parallel_cold_connect',
       });
-      let sarvam: SarvamConnection;
       try {
-        sarvam = await startSarvamSocket(context);
+        const connection = await startSarvamSocket({
+          tenantSttLanguageCode: sttLanguageCode,
+        });
         logStreamTiming('sarvam_stt_connection_opened', {
           durationMs: Math.round(performance.now() - sttConnectionStartedAt),
           mode: process.env.SARVAM_STT_MODE ?? 'legacy',
         });
+        return { prewarmedStt: undefined, connection };
       } catch (error) {
-        logStreamTiming('sarvam_stt_connection_failed', {
+        return {
+          prewarmedStt: undefined,
+          connection: undefined,
+          error,
           durationMs: Math.round(performance.now() - sttConnectionStartedAt),
-        });
+        };
+      }
+    });
+    void Promise.all([contextPromise, sttStartupPromise]).then(async ([serializedContext, sttStartup]) => {
+      const prewarmedStt = sttStartup.prewarmedStt;
+      if (!serializedContext) {
+        logStreamTiming('agent_call_context_missing');
+        sttStartup.connection?.close();
+        plivo.close(1008, 'Call context expired');
+        return;
+      }
+      if (plivo.readyState !== WebSocket.OPEN) {
+        sttStartup.connection?.close();
+        return;
+      }
+
+      const contextParseStartedAt = performance.now();
+      const context = JSON.parse(serializedContext) as AgentCallContext;
+      logStreamTiming('call_context_parsed', {
+        durationMs: Math.round(performance.now() - contextParseStartedAt),
+      });
+      const handleSarvamStartFailure = async (error: unknown, durationMs: number) => {
+        logStreamTiming('sarvam_stt_connection_failed', { durationMs });
         console.error(JSON.stringify({
           event: 'sarvam_stream_start_failed',
           callId,
@@ -1148,7 +1308,47 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           });
           await redis.del(`agent-call:${callId}`);
         }
+      };
+      let sarvam = sttStartup.connection;
+      const sttMetadataMismatch = (
+        sttLanguageCode !== undefined
+        && sttLanguageCode !== context.tenantSttLanguageCode
+      );
+      if (sttMetadataMismatch) {
+        logStreamTiming('sarvam_stt_language_metadata_mismatch');
+        sarvam?.close();
+        sarvam = undefined;
+      }
+      if (prewarmedStt) {
+        logStreamTiming('sarvam_stt_preconnect_reused', {
+          ageMs: prewarmedStt.ageMs,
+          mode: process.env.SARVAM_STT_MODE ?? 'legacy',
+        });
+      }
+      if (!sttMetadataMismatch && sttStartup.error !== undefined) {
+        await handleSarvamStartFailure(sttStartup.error, sttStartup.durationMs ?? 0);
         return;
+      }
+      if (!sarvam || sarvam.readyState !== WebSocket.OPEN) {
+        sarvam?.close();
+        const sttConnectionStartedAt = performance.now();
+        logStreamTiming('sarvam_stt_connection_started', {
+          mode: process.env.SARVAM_STT_MODE ?? 'legacy',
+          fallback: prewarmedStt ? 'preconnect_closed' : 'context_metadata_unavailable',
+        });
+        try {
+          sarvam = await startSarvamSocket(context);
+          logStreamTiming('sarvam_stt_connection_opened', {
+            durationMs: Math.round(performance.now() - sttConnectionStartedAt),
+            mode: process.env.SARVAM_STT_MODE ?? 'legacy',
+          });
+        } catch (error) {
+          await handleSarvamStartFailure(
+            error,
+            Math.round(performance.now() - sttConnectionStartedAt),
+          );
+          return;
+        }
       }
       if (plivo.readyState !== WebSocket.OPEN) {
         sarvam.close();
@@ -1161,7 +1361,6 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
       let hasStarted = false;
       let hasGreeted = false;
       let lastGreetingWaitState = '';
-      let bufferedMessageCount = 0;
       let replyQueue = Promise.resolve();
       let aiSpeaking = false;
       let turnLocked = false;
@@ -1287,20 +1486,37 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         audit: CallAiTurnAudit,
         closeAfter = false,
         preparedAudio?: Buffer,
+        auditAfterFirstAudio = false,
       ): Promise<void> => {
         const queuedReply = replyQueue.then(async () => {
           const isGreeting = response.intent === 'GREETING';
-          const auditWriteStartedAt = performance.now();
-          logStreamTiming('voice_reply_audit_write_started', {
-            dialogueStage: audit.dialogueStage,
-            source: audit.source,
-          });
-          await persistAiTurn(response, audit);
-          logStreamTiming('voice_reply_audit_write_completed', {
-            dialogueStage: audit.dialogueStage,
-            source: audit.source,
-            durationMs: Math.round(performance.now() - auditWriteStartedAt),
-          });
+          let auditStarted = false;
+          const writeAudit = async () => {
+            const auditWriteStartedAt = performance.now();
+            logStreamTiming('voice_reply_audit_write_started', {
+              dialogueStage: audit.dialogueStage,
+              source: audit.source,
+            });
+            try {
+              await persistAiTurn(response, audit);
+              logStreamTiming('voice_reply_audit_write_completed', {
+                dialogueStage: audit.dialogueStage,
+                source: audit.source,
+                durationMs: Math.round(performance.now() - auditWriteStartedAt),
+              });
+            } catch (error) {
+              logStreamTiming('voice_reply_audit_write_failed', {
+                dialogueStage: audit.dialogueStage,
+                source: audit.source,
+                durationMs: Math.round(performance.now() - auditWriteStartedAt),
+              });
+              throw error;
+            }
+          };
+          if (!auditAfterFirstAudio) {
+            auditStarted = true;
+            await writeAudit();
+          }
           conversationMessages.push({ role: 'assistant', content: response.speech_text });
           previousIntent = response.intent;
           aiSpeaking = true;
@@ -1315,6 +1531,10 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
               audioSource: preparedAudio ? 'prepared' : 'live_tts',
               timeSincePlaybackStartedMs: Math.round(performance.now() - playbackStartedAt),
             });
+            if (auditAfterFirstAudio && !auditStarted) {
+              auditStarted = true;
+              void writeAudit().catch(() => undefined);
+            }
           };
           try {
             if (preparedAudio) {
@@ -1339,6 +1559,25 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
               dialogueStage: audit.dialogueStage,
               durationMs: Math.round(performance.now() - playbackStartedAt),
             });
+            if (auditAfterFirstAudio && !auditStarted) {
+              auditStarted = true;
+              await writeAudit();
+            }
+          } catch (error) {
+            if (auditAfterFirstAudio && !auditStarted) {
+              auditStarted = true;
+              try {
+                await writeAudit();
+              } catch (auditError) {
+                console.error(JSON.stringify({
+                  event: 'voice_reply_audit_write_failed_after_playback_error',
+                  callId,
+                  dialogueStage: audit.dialogueStage,
+                  message: auditError instanceof Error ? auditError.message : 'unknown error',
+                }));
+              }
+            }
+            throw error;
           } finally {
             aiSpeaking = false;
           }
@@ -1424,6 +1663,11 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         sttTelemetry?: { confidence?: number; languageCode?: string; timestamp: string },
       ) => {
         const stateBefore = currentStage;
+        const isGreetingReply = intentHint === 'GREETING' && preparedResponse !== undefined;
+        const greetingPreparationStartedAt = performance.now();
+        if (isGreetingReply) {
+          logStreamTiming('call_greeting_reply_preparation_started');
+        }
         const activityGeneration = speechActivityGeneration;
         const logTurn = (
           response: StructuredAiResponse,
@@ -1481,29 +1725,41 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           callTimeZone,
           extensionLimit,
         );
-        const promptContext = {
-          businessName: context.businessName,
-          businessNameSpoken: context.businessName,
-          customerNameMarathi: context.customerName,
-          customerData: customerData(context),
-          knowledgeBase: context.script,
-          language: context.language,
-          dueDate: dateContext.dueDate,
-          daysOverdue: dateContext.daysOverdue,
-          paymentDescription: context.purchaseDescription,
-          businessContact: null,
-          todayDate: dateContext.todayDate,
-          todayWeekday: dateContext.todayWeekday,
-          latestAllowedDate: dateContext.latestAllowedDate,
-          currentDate: JSON.stringify({
-            iso: callDate.toISOString(),
-            timeZone: callTimeZone,
-          }),
-          paymentExtensionLimit: extensionLimit,
-          flowStage: currentStage,
-          previousIntent,
-        };
-        const prompt = buildSystemPrompt(promptContext);
+        let promptContext: Parameters<typeof buildSystemPrompt>[0] | undefined;
+        let prompt: string | undefined;
+        if (preparedResponse) {
+          logStreamTiming('call_greeting_prompt_skipped', {
+            reason: 'prepared_response_does_not_need_model_prompt',
+          });
+        } else {
+          const promptBuildStartedAt = performance.now();
+          promptContext = {
+            businessName: context.businessName,
+            businessNameSpoken: context.businessName,
+            customerNameMarathi: context.customerName,
+            customerData: customerData(context),
+            knowledgeBase: context.script,
+            language: context.language,
+            dueDate: dateContext.dueDate,
+            daysOverdue: dateContext.daysOverdue,
+            paymentDescription: context.purchaseDescription,
+            businessContact: null,
+            todayDate: dateContext.todayDate,
+            todayWeekday: dateContext.todayWeekday,
+            latestAllowedDate: dateContext.latestAllowedDate,
+            currentDate: JSON.stringify({
+              iso: callDate.toISOString(),
+              timeZone: callTimeZone,
+            }),
+            paymentExtensionLimit: extensionLimit,
+            flowStage: currentStage,
+            previousIntent,
+          };
+          prompt = buildSystemPrompt(promptContext);
+          logStreamTiming('voice_prompt_build_completed', {
+            durationMs: Math.round(performance.now() - promptBuildStartedAt),
+          });
+        }
         let modelResponse: StructuredAiResponse | null = preparedResponse ?? null;
         let llmTelemetry: LlmAttemptTelemetry | undefined;
         const modelAttempts: LlmAttemptTelemetry[] = [];
@@ -1511,6 +1767,9 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         let requestConfig: ChatRequestConfig | undefined;
         let generationError: string | undefined;
         if (!modelResponse) {
+          if (!prompt || !promptContext) {
+            throw new Error('Model prompt context was not prepared');
+          }
           requestMessages = buildModelMessages(prompt, conversationMessages, customerText);
           const generationStartedAt = performance.now();
           logStreamTiming('voice_llm_generation_started', {
@@ -1623,14 +1882,49 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           generationError,
           fallbackUsed,
         };
+        if (isGreetingReply) {
+          logStreamTiming('call_greeting_reply_preparation_completed', {
+            durationMs: Math.round(performance.now() - greetingPreparationStartedAt),
+          });
+        }
         if (completed) {
           endRequested = true;
           callHangupReason = callHangupReason || response.call_status;
         }
-        await persistWorkflow(currentStage, response, completed);
-        logTurn(response, fallbackUsed, llmTelemetry);
+        const workflowWriteStartedAt = performance.now();
+        if (isGreetingReply) {
+          logStreamTiming('call_greeting_workflow_write_started');
+        }
+        const workflowWrite = persistWorkflow(currentStage, response, completed).then(
+          () => {
+            if (isGreetingReply) {
+              logStreamTiming('call_greeting_workflow_write_completed', {
+                durationMs: Math.round(performance.now() - workflowWriteStartedAt),
+              });
+            }
+            return { failed: false as const };
+          },
+          (error: unknown) => {
+            if (isGreetingReply) {
+              logStreamTiming('call_greeting_workflow_write_failed', {
+                durationMs: Math.round(performance.now() - workflowWriteStartedAt),
+              });
+            }
+            return { failed: true as const, error };
+          },
+        );
         clearSilenceTimer();
-        await reply(response, audit, completed, preparedAudio);
+        if (isGreetingReply) {
+          logTurn(response, fallbackUsed, llmTelemetry);
+          const playback = reply(response, audit, completed, preparedAudio, true);
+          const [, workflowResult] = await Promise.all([playback, workflowWrite]);
+          if (workflowResult.failed) throw workflowResult.error;
+        } else {
+          const workflowResult = await workflowWrite;
+          if (workflowResult.failed) throw workflowResult.error;
+          logTurn(response, fallbackUsed, llmTelemetry);
+          await reply(response, audit, completed, preparedAudio);
+        }
         if (!completed && response.next_action === 'wait') {
           armSilenceTimer(activityGeneration, currentStage);
         }
@@ -2082,7 +2376,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         }
       });
 
-      handleReadyPlivoMessage = (raw: RawData, receivedAt: number) => {
+      handleReadyPlivoMessage = (raw: RawData, receivedAt: number, bufferedMessageCount = 0) => {
         let event: PlivoEvent;
         try {
           event = parseJson<PlivoEvent>(raw);
@@ -2123,7 +2417,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           plivo.close(1000, 'Call ended');
         }
       };
-      bufferedMessageCount = activatePlivoMessageBuffer();
+      const bufferedMessageCount = activatePlivoMessageBuffer();
       logStreamTiming('plivo_early_messages_replayed', {
         bufferedMessages: bufferedMessageCount,
       });
@@ -2175,6 +2469,10 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           .finally(() => void finalizeCall('PROVIDER_FAILED'));
       });
     }).catch((error: unknown) => {
+      void sttStartupPromise.then(
+        (sttStartup) => sttStartup.connection?.close(),
+        () => undefined,
+      );
       logStreamTiming('agent_call_context_failed', {
         message: error instanceof Error ? error.message : 'unknown error',
       });

@@ -64,7 +64,7 @@ Campaigns can be started manually 24 hours a day. Call recording is disabled; au
 
 ### Render AgentStream
 
-Deploy the root `render.yaml` blueprint as a **Web Service**. It builds `apps/worker/Dockerfile` and uses Render's `PORT`; set `AGENTSTREAM_PUBLIC_URL` to the resulting public `wss://<service>.onrender.com/agent` URL. Configure `DATABASE_URL`, a reachable managed `REDIS_URL` (never localhost), `API_PUBLIC_URL`, `AGENTSTREAM_SECRET`, the three `PLIVO_*` values, and `SARVAM_API_KEY` in Render's environment. Apply pending database migrations (including `20261216100000_add_tenant_stt_language` and `20261216140000_call_ai_turn_logs`) before deploying. Keep `SARVAM_STT_MODE=legacy` when realtime STT access is unavailable; set it to `realtime` only for an account authorized for that endpoint. Choose `auto`, `mr-IN`, `hi-IN`, or `en-IN` per tenant under Business Profile → Speech recognition language. Leave `SARVAM_STT_DUMP_AUDIO=false` except for temporary audio debugging.
+Deploy the root `render.yaml` blueprint as a **Web Service**. It builds `apps/worker/Dockerfile` and uses Render's `PORT`; set `AGENTSTREAM_PUBLIC_URL` to the resulting public `wss://<service>.onrender.com/agent` URL. Configure `DATABASE_URL`, a reachable managed `REDIS_URL` (never localhost), `API_PUBLIC_URL`, `AGENTSTREAM_SECRET`, the three `PLIVO_*` values, and `SARVAM_API_KEY` in Render's environment. Set `WORKER_REGION` and `REDIS_REGION` to the deployed regions; the worker logs a warning when the values are missing or differ. Keep Redis and the AgentStream worker co-located to avoid cross-region call-context latency. Apply pending database migrations (including `20261216100000_add_tenant_stt_language` and `20261216140000_call_ai_turn_logs`) before deploying. Keep `SARVAM_STT_MODE=legacy` when realtime STT access is unavailable; set it to `realtime` only for an account authorized for that endpoint. Choose `auto`, `mr-IN`, `hi-IN`, or `en-IN` per tenant under Business Profile → Speech recognition language. Leave `SARVAM_STT_DUMP_AUDIO=false` except for temporary audio debugging.
 
 ## Environment variables
 
@@ -72,6 +72,8 @@ Deploy the root `render.yaml` blueprint as a **Web Service**. It builds `apps/wo
 |---|---|
 | `DATABASE_URL` | PostgreSQL connection string |
 | `REDIS_URL` | Redis connection string |
+| `WORKER_REGION` | Optional worker region label for checking Redis locality; falls back to `RENDER_REGION` |
+| `REDIS_REGION` | Optional Redis region label used to warn about cross-region deployment |
 | `JWT_ACCESS_SECRET` | Access-token signing secret, at least 32 characters |
 | `JWT_REFRESH_SECRET` | Refresh-token signing secret, at least 32 characters |
 | `JWT_ACCESS_TTL` | Access-token lifetime, for example `15m` |

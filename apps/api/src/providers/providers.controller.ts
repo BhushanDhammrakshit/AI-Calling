@@ -49,6 +49,7 @@ export class ProvidersController {
     @Req() request: Request,
     @Query('callId') callId: string,
     @Body() body: Record<string, unknown>,
+    @Query('sttLanguageCode') sttLanguageCode?: string,
   ): string {
     const startedAt = performance.now();
     if (!callId) throw new BadRequestException('Answer webhook is missing a call ID');
@@ -64,6 +65,15 @@ export class ProvidersController {
       .digest('hex');
     streamUrl.searchParams.set('callId', callId);
     streamUrl.searchParams.set('signature', streamSignature);
+    if (sttLanguageCode !== undefined) {
+      const sttSignature = createHmac('sha256', process.env.AGENTSTREAM_SECRET ?? '')
+        .update(callId)
+        .update('\0')
+        .update(sttLanguageCode)
+        .digest('hex');
+      streamUrl.searchParams.set('sttLanguageCode', sttLanguageCode);
+      streamUrl.searchParams.set('sttSignature', sttSignature);
+    }
 
     const response = [
       '<?xml version="1.0" encoding="UTF-8"?>',

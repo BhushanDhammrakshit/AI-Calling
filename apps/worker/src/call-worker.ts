@@ -3,7 +3,7 @@ import { Job, Worker } from 'bullmq';
 import { createHmac } from 'crypto';
 import { performance } from 'node:perf_hooks';
 import IORedis from 'ioredis';
-import { prepareSpeech } from './agent-stream';
+import { discardPrewarmedCallStt, prepareSpeech, prewarmCallStt } from './agent-stream';
 import { buildCallOpeningText, buildPaymentCallDateContext } from './voice-dialogue';
 
 export interface CallJobData {
@@ -67,9 +67,16 @@ function makeAgentStreamUrl(callId: string): string {
   return streamUrl.toString();
 }
 
-function makeProviderCallbackUrl(path: string, callId: string): string {
+function makeProviderCallbackUrl(
+  path: string,
+  callId: string,
+  queryParameters: Record<string, string> = {},
+): string {
   const callbackUrl = new URL(path, requiredEnv('API_PUBLIC_URL'));
   callbackUrl.searchParams.set('callId', callId);
+  for (const [key, value] of Object.entries(queryParameters)) {
+    callbackUrl.searchParams.set(key, value);
+  }
   return callbackUrl.toString();
 }
 
@@ -156,6 +163,7 @@ async function placeCall(job: Job<CallJobData>, prisma: PrismaClient, redis: IOR
     paymentStatus: call.customer.paymentStatus,
     preferredLanguage: call.customer.preferredLanguage,
   };
+  prewarmCallStt(call.id, context);
   const greetingPrebuildStartedAt = performance.now();
   logCallTiming('call_greeting_prebuild_started');
   try {
@@ -202,9 +210,11 @@ async function placeCall(job: Job<CallJobData>, prisma: PrismaClient, redis: IOR
   try {
     const redisWriteStartedAt = performance.now();
     logCallTiming('call_context_cache_write_started');
-    await redis.set(`agent-call:${call.id}`, JSON.stringify(context), 'EX', 14_400);
+    const serializedContext = JSON.stringify(context);
+    await redis.set(`agent-call:${call.id}`, serializedContext, 'EX', 14_400);
     logCallTiming('call_context_cache_write_completed', {
       durationMs: Math.round(performance.now() - redisWriteStartedAt),
+      contextBytes: Buffer.byteLength(serializedContext),
       preparedGreeting: Boolean(context.preparedGreeting),
     });
     await prisma.call.update({
@@ -216,7 +226,9 @@ async function placeCall(job: Job<CallJobData>, prisma: PrismaClient, redis: IOR
     const body = new URLSearchParams({
       from: requiredEnv('PLIVO_CALLER_ID'),
       to: normalizeIndianNumber(context.mobileNumber),
-      answer_url: makeProviderCallbackUrl('/api/providers/plivo/answer', call.id),
+      answer_url: makeProviderCallbackUrl('/api/providers/plivo/answer', call.id, {
+        sttLanguageCode: context.tenantSttLanguageCode ?? '__default__',
+      }),
       answer_method: 'POST',
       ring_url: makeProviderCallbackUrl('/api/providers/plivo/callback', call.id),
       ring_method: 'POST',
@@ -257,6 +269,7 @@ async function placeCall(job: Job<CallJobData>, prisma: PrismaClient, redis: IOR
     providerStatus = 'queued';
     if (!providerCallId) throw new Error('Plivo response did not include a request UUID');
   } catch (error) {
+    discardPrewarmedCallStt(call.id);
     logCallTiming('plivo_call_request_failed', {
       message: error instanceof Error ? error.message : 'unknown error',
     });

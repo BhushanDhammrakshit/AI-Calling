@@ -30,10 +30,33 @@ connection.on('error', (error) => {
   }));
 });
 
+function logRedisRegionConfiguration(): void {
+  const workerRegion = process.env.WORKER_REGION?.trim() || process.env.RENDER_REGION?.trim();
+  const redisRegion = process.env.REDIS_REGION?.trim();
+  if (!workerRegion || !redisRegion) {
+    console.warn(JSON.stringify({
+      event: 'redis_region_configuration_incomplete',
+      workerRegion: workerRegion || null,
+      redisRegion: redisRegion || null,
+      hint: 'Set WORKER_REGION and REDIS_REGION to verify they are co-located.',
+    }));
+    return;
+  }
+
+  const regionsMatch = workerRegion.toLowerCase() === redisRegion.toLowerCase();
+  console[regionsMatch ? 'info' : 'warn'](JSON.stringify({
+    event: regionsMatch ? 'redis_region_configuration_matched' : 'redis_region_mismatch',
+    workerRegion,
+    redisRegion,
+    ...(regionsMatch ? {} : { hint: 'Move Redis and the AgentStream worker into the same region.' }),
+  }));
+}
+
 async function start() {
   try {
     await connection.connect();
     await connection.ping();
+    logRedisRegionConfiguration();
   } catch (error) {
     console.error(JSON.stringify({
       event: 'redis_startup_failed',
