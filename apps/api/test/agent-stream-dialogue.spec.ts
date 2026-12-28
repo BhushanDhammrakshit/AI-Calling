@@ -11,7 +11,6 @@ import {
 } from '../../worker/src/agent-stream';
 import {
   advanceUnproductiveTurns,
-  BARGE_IN_THRESHOLD_MS,
   BargeInDetector,
   buildCallOpeningSegments,
   buildCallOpeningText,
@@ -94,7 +93,7 @@ describe('AgentStream transcript turns', () => {
     });
 
     detector.speechStarted(aiSpeaking);
-    jest.advanceTimersByTime(BARGE_IN_THRESHOLD_MS - 1);
+    jest.advanceTimersByTime(2499);
     expect(generation).toBe(4);
     expect(clearAudio).not.toHaveBeenCalled();
 

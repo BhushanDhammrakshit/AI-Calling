@@ -1,7 +1,7 @@
 export const MAX_UNPRODUCTIVE_TURNS = 3;
 export const TRANSCRIPT_DEBOUNCE_MS = 800;
 export const GREETING_RESPONSE_PAUSE_MS = 1500;
-export const BARGE_IN_THRESHOLD_MS = 300;
+export const BARGE_IN_THRESHOLD_MS = 2500;
 
 export class SilenceRetryTracker {
   private reminderSent = false;
