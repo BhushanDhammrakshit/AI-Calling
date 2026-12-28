@@ -1,6 +1,6 @@
-import { BadRequestException, Body, Controller, Get, Header, Post, Query, Req, StreamableFile, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Header, InternalServerErrorException, Post, Query, Req, StreamableFile, UnauthorizedException } from '@nestjs/common';
 import { createHmac } from 'crypto';
-import { createReadStream } from 'fs';
+import { createReadStream, existsSync } from 'fs';
 import { performance } from 'node:perf_hooks';
 import { resolve } from 'path';
 import { Request } from 'express';
@@ -49,7 +49,17 @@ export class ProvidersController {
   @Header('Content-Type', 'audio/mpeg')
   @Header('Cache-Control', 'public, max-age=3600')
   testAudio(): StreamableFile {
-    return new StreamableFile(createReadStream(resolve(process.cwd(), 'public', 'AUDIO-2026-12-28-14-17-37_9304.mp3')));
+    const audioFile = 'AUDIO-2026-12-28-14-17-37_9304.mp3';
+    const audioPath = [
+      resolve(process.cwd(), 'public', audioFile),
+      resolve(process.cwd(), 'apps', 'api', 'public', audioFile),
+      resolve(__dirname, '../../public', audioFile),
+      resolve(__dirname, '../public', audioFile),
+    ].find(existsSync);
+    if (!audioPath) {
+      throw new InternalServerErrorException('Test audio file is missing from the API deployment');
+    }
+    return new StreamableFile(createReadStream(audioPath));
   }
 
   @Public()

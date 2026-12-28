@@ -98,6 +98,17 @@ describe('ProvidersController', () => {
     process.env.AGENTSTREAM_SECRET = 'agent-stream-secret-with-at-least-32-characters';
   });
 
+  it('streams the test recording from the API public directory', async () => {
+    const controller = new ProvidersController({} as never);
+    const chunks: Buffer[] = [];
+
+    for await (const chunk of controller.testAudio().getStream()) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    }
+
+    expect(Buffer.concat(chunks).length).toBeGreaterThan(0);
+  });
+
   it('returns valid answer XML for a valid V3 signature', () => {
     const path = '/api/providers/plivo/answer?callId=call-1';
     const nonce = 'answer-nonce';
