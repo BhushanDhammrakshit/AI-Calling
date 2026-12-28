@@ -77,36 +77,6 @@ export class ProvidersController {
     ].join('');
   }
 
-  @Post('test-call')
-  async testCall(@Body() body: { to?: string }) {
-    const to = (body.to ?? '').trim();
-    if (!/^\+[1-9]\d{7,14}$/.test(to)) {
-      throw new BadRequestException('Phone number must use E.164 format, for example +14155552671');
-    }
-    const authId = process.env.PLIVO_AUTH_ID;
-    const authToken = process.env.PLIVO_AUTH_TOKEN;
-    const from = process.env.PLIVO_CALLER_ID;
-    const apiPublicUrl = (process.env.API_PUBLIC_URL ?? '').replace(/\/$/, '');
-    if (!authId || !authToken || !from || !apiPublicUrl) {
-      throw new BadRequestException('Plivo credentials or API_PUBLIC_URL are not configured');
-    }
-
-    const answerUrl = `${apiPublicUrl}/api/providers/plivo/test-answer`;
-    const response = await fetch(`https://api.plivo.com/v1/Account/${encodeURIComponent(authId)}/Call/`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Basic ${Buffer.from(`${authId}:${authToken}`).toString('base64')}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ from, to, answer_url: answerUrl, answer_method: 'POST' }),
-    });
-    const result = await response.json().catch(() => null) as Record<string, unknown> | null;
-    if (!response.ok) {
-      throw new BadRequestException(typeof result?.error === 'string' ? result.error : 'Plivo rejected the call');
-    }
-    return { started: true, to, providerCallId: result?.request_uuid ?? result?.requestUUID ?? null };
-  }
-
   @Public()
   @Post('answer')
   @Header('Content-Type', 'text/xml')

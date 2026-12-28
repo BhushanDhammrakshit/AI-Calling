@@ -1,10 +1,56 @@
-import { useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Pause, Play, RotateCcw, Volume2 } from 'lucide-react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import InternalLayout from '../components/InternalLayout';
 import { apiRequest } from '../lib/api';
+import { formatDateTime } from '../lib/formatters';
 
 const recordingUrl = '/AUDIO-2026-12-28-14-17-37_9304.mp3';
 const recordingName = 'AUDIO-2026-12-28-14-17-37_9304.mp3';
+const activeBatchStorageKey = 'audioTestActiveBatchId';
+const selectedBatchStorageKey = 'audioTestSelectedBatchId';
+const activeCallStatuses = new Set(['INITIATED', 'RINGING', 'IN_PROGRESS']);
+
+interface AudioTestCallEvent {
+  id: string;
+  eventType: string;
+  detail: string | null;
+  createdAt: string;
+}
+
+interface AudioTestCallRecord {
+  id: string;
+  phoneNumber: string;
+  position: number;
+  status: string;
+  statusDetail: string | null;
+  providerRequestId: string | null;
+  providerCallId: string | null;
+  initiatedAt: string | null;
+  answeredAt: string | null;
+  endedAt: string | null;
+  durationSeconds: number | null;
+  events: AudioTestCallEvent[];
+}
+
+interface AudioTestBatchRecord {
+  id: string;
+  status: string;
+  totalCalls: number;
+  createdAt: string;
+  startedAt: string | null;
+  completedAt: string | null;
+  calls: AudioTestCallRecord[];
+}
+
+interface AudioTestBatchSummary {
+  id: string;
+  status: string;
+  totalCalls: number;
+  createdAt: string;
+  startedAt: string | null;
+  completedAt: string | null;
+}
 
 function formatTime(seconds: number) {
   if (!Number.isFinite(seconds)) return '0:00';
@@ -12,15 +58,53 @@ function formatTime(seconds: number) {
   return `${minutes}:${Math.floor(seconds % 60).toString().padStart(2, '0')}`;
 }
 
+function formatCallDuration(seconds: number | null) {
+  if (seconds === null) return '—';
+  return formatTime(seconds);
+}
+
+function statusLabel(status: string) {
+  return status.replaceAll('_', ' ').toLowerCase();
+}
+
+function wait(milliseconds: number) {
+  return new Promise<void>((resolve) => window.setTimeout(resolve, milliseconds));
+}
+
 export default function AudioTestPage() {
   const audioRef = useRef<HTMLAudioElement>(null);
+  const batchRunnerRef = useRef(false);
+  const queryClient = useQueryClient();
   const [playing, setPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [volume, setVolume] = useState(1);
-  const [phoneNumber, setPhoneNumber] = useState('');
-  const [callMessage, setCallMessage] = useState('');
-  const [startingCall, setStartingCall] = useState(false);
+  const [phoneNumbers, setPhoneNumbers] = useState('');
+  const [consentConfirmed, setConsentConfirmed] = useState(false);
+  const [selectedBatchId, setSelectedBatchId] = useState(
+    () => localStorage.getItem(selectedBatchStorageKey) ?? localStorage.getItem(activeBatchStorageKey),
+  );
+  const [activeBatchId, setActiveBatchId] = useState(
+    () => localStorage.getItem(activeBatchStorageKey),
+  );
+  const [batchRunning, setBatchRunning] = useState(false);
+  const [batchError, setBatchError] = useState('');
+  const [batchMessage, setBatchMessage] = useState('');
+  const batchesQuery = useQuery({
+    queryKey: ['audio-test-batches'],
+    queryFn: () => apiRequest<AudioTestBatchSummary[]>('/providers/plivo/test-call-batches'),
+    refetchInterval: 10_000,
+  });
+  const batchQuery = useQuery({
+    queryKey: ['audio-test-batch', selectedBatchId],
+    queryFn: () => {
+      if (!selectedBatchId) throw new Error('No audio test batch selected');
+      return apiRequest<AudioTestBatchRecord>(
+        `/providers/plivo/test-call-batches/${encodeURIComponent(selectedBatchId)}`,
+      );
+    },
+    enabled: Boolean(selectedBatchId),
+  });
 
   async function togglePlayback() {
     const audio = audioRef.current;
@@ -41,20 +125,109 @@ export default function AudioTestPage() {
     if (audioRef.current) audioRef.current.volume = nextVolume;
   }
 
-  async function startCall() {
-    setStartingCall(true);
-    setCallMessage('');
+  const runBatch = useCallback(async (batchId: string) => {
+    if (batchRunnerRef.current) return;
+    batchRunnerRef.current = true;
+    setBatchRunning(true);
+    setBatchError('');
     try {
-      await apiRequest('/providers/plivo/test-call', {
-        method: 'POST',
-        body: JSON.stringify({ to: phoneNumber }),
-      });
-      setCallMessage(`Call started for ${phoneNumber}.`);
+      let batch = await apiRequest<AudioTestBatchRecord>(
+        `/providers/plivo/test-call-batches/${encodeURIComponent(batchId)}`,
+      );
+      queryClient.setQueryData(['audio-test-batch', batchId], batch);
+
+      while (batch.status !== 'COMPLETED') {
+        const activeCall = batch.calls.some((call) => activeCallStatuses.has(call.status));
+        if (activeCall) {
+          await wait(2500);
+          batch = await apiRequest<AudioTestBatchRecord>(
+            `/providers/plivo/test-call-batches/${encodeURIComponent(batchId)}`,
+          );
+        } else {
+          batch = await apiRequest<AudioTestBatchRecord>(
+            `/providers/plivo/test-call-batches/${encodeURIComponent(batchId)}/start-next`,
+            { method: 'POST' },
+          );
+          if (
+            batch.status !== 'COMPLETED' &&
+            !batch.calls.some((call) => activeCallStatuses.has(call.status)) &&
+            batch.calls.some((call) => call.status === 'QUEUED')
+          ) {
+            await wait(500);
+          }
+        }
+        queryClient.setQueryData(['audio-test-batch', batchId], batch);
+      }
+
+      setBatchMessage(`Batch completed. ${batch.totalCalls} call records are saved below.`);
+      if (localStorage.getItem(activeBatchStorageKey) === batchId) {
+        localStorage.removeItem(activeBatchStorageKey);
+        setActiveBatchId(null);
+      }
+      await queryClient.invalidateQueries({ queryKey: ['audio-test-batches'] });
     } catch (error) {
-      setCallMessage(error instanceof Error ? error.message : 'Unable to start call.');
+      setBatchError(error instanceof Error ? error.message : 'Unable to continue the audio test batch.');
     } finally {
-      setStartingCall(false);
+      batchRunnerRef.current = false;
+      setBatchRunning(false);
     }
+  }, [queryClient]);
+
+  useEffect(() => {
+    if (activeBatchId) void runBatch(activeBatchId);
+  }, [activeBatchId, runBatch]);
+
+  useEffect(() => {
+    if (!batchesQuery.data?.length) return;
+    const pendingBatch = batchesQuery.data.find((batch) => ['QUEUED', 'RUNNING'].includes(batch.status));
+    if (!activeBatchId && pendingBatch) {
+      localStorage.setItem(activeBatchStorageKey, pendingBatch.id);
+      setActiveBatchId(pendingBatch.id);
+    }
+    if (!selectedBatchId) {
+      const initialBatch = pendingBatch ?? batchesQuery.data[0];
+      setSelectedBatchId(initialBatch.id);
+      localStorage.setItem(selectedBatchStorageKey, initialBatch.id);
+    }
+  }, [activeBatchId, batchesQuery.data, selectedBatchId]);
+
+  async function startBatch() {
+    const numbers = phoneNumbers.split(',').map((number) => number.trim()).filter(Boolean);
+    if (numbers.length === 0) {
+      setBatchError('Enter at least one phone number.');
+      return;
+    }
+    if (!consentConfirmed) {
+      setBatchError('Confirm that every recipient has explicitly consented to this call.');
+      return;
+    }
+
+    setBatchError('');
+    setBatchMessage('');
+    setBatchRunning(true);
+    try {
+      const batch = await apiRequest<AudioTestBatchRecord>('/providers/plivo/test-call-batches', {
+        method: 'POST',
+        body: JSON.stringify({ numbers, consentConfirmed: true }),
+      });
+      localStorage.setItem(activeBatchStorageKey, batch.id);
+      localStorage.setItem(selectedBatchStorageKey, batch.id);
+      setConsentConfirmed(false);
+      setSelectedBatchId(batch.id);
+      setActiveBatchId(batch.id);
+      queryClient.setQueryData(['audio-test-batch', batch.id], batch);
+      await queryClient.invalidateQueries({ queryKey: ['audio-test-batches'] });
+      await runBatch(batch.id);
+    } catch (error) {
+      setBatchError(error instanceof Error ? error.message : 'Unable to create the audio test batch.');
+    } finally {
+      if (!batchRunnerRef.current) setBatchRunning(false);
+    }
+  }
+
+  function selectBatch(batchId: string) {
+    setSelectedBatchId(batchId);
+    localStorage.setItem(selectedBatchStorageKey, batchId);
   }
 
   return (
@@ -62,7 +235,7 @@ export default function AudioTestPage() {
       active="audio-test"
       eyebrow="Audio laboratory"
       title="Recording playback test"
-      description="Preview the uploaded recording before configuring it for provider-side call playback."
+      description="Preview the recording, then play it to consenting recipients one call at a time."
     >
       <div className="pl-audio-test">
         <section className="pl-audio-test__preview">
@@ -145,22 +318,100 @@ export default function AudioTestPage() {
             <p><code>API_PUBLIC_URL</code> must be publicly reachable and Plivo credentials must be configured on the API.</p>
           </div>
           <div className="pl-audio-test__call">
-            <h3>Play on a phone call</h3>
-            <label htmlFor="phone-number">Phone number (E.164)</label>
-            <input
-              id="phone-number"
-              type="tel"
-              value={phoneNumber}
-              onChange={(event) => setPhoneNumber(event.target.value)}
-              placeholder="+14155552671"
+            <h3>Sequential phone calls</h3>
+            <label htmlFor="phone-numbers">Phone numbers, separated by commas</label>
+            <textarea
+              id="phone-numbers"
+              rows={4}
+              value={phoneNumbers}
+              onChange={(event) => setPhoneNumbers(event.target.value)}
+              placeholder="9876543210, +919876543211"
+              disabled={batchRunning || Boolean(activeBatchId)}
             />
-            <button type="button" onClick={startCall} disabled={startingCall || !phoneNumber.trim()}>
-              {startingCall ? 'Starting...' : 'Start Plivo call'}
+            <p className="pl-audio-test__number-note">Numbers are sent as entered. No country code is added. Plivo may reject numbers that are not valid for your account.</p>
+            <label className="pl-audio-test__consent">
+              <input
+                type="checkbox"
+                checked={consentConfirmed}
+                onChange={(event) => setConsentConfirmed(event.target.checked)}
+                disabled={batchRunning || Boolean(activeBatchId)}
+              />
+              <span>I confirm every recipient explicitly consented to receive this prerecorded call.</span>
+            </label>
+            <button
+              type="button"
+              onClick={() => void startBatch()}
+              disabled={batchRunning || Boolean(activeBatchId) || !phoneNumbers.trim() || !consentConfirmed}
+            >
+              {batchRunning ? 'Calling one at a time...' : 'Start sequential calls'}
             </button>
-            {callMessage && <p role="status">{callMessage}</p>}
+            <p>No customer audio is recorded or transcribed. Calls advance after each final provider status.</p>
+            {batchMessage && <p role="status">{batchMessage}</p>}
+            {batchError && <p className="pl-audio-test__error" role="alert">{batchError}</p>}
+            {activeBatchId && !batchRunning && (
+              <button type="button" onClick={() => void runBatch(activeBatchId)}>Resume current batch</button>
+            )}
           </div>
         </aside>
       </div>
+      <section className="pl-audio-test__history">
+        <div className="pl-audio-test__history-heading">
+          <div>
+            <h3>Call logs</h3>
+            <p>Provider status and event history are saved for each number.</p>
+          </div>
+          {batchesQuery.data && batchesQuery.data.length > 0 && (
+            <label>
+              <span>Batch</span>
+              <select
+                value={selectedBatchId ?? ''}
+                onChange={(event) => selectBatch(event.target.value)}
+              >
+                {batchesQuery.data.map((batch) => (
+                  <option key={batch.id} value={batch.id}>
+                    {formatDateTime(batch.createdAt)} · {batch.totalCalls} numbers · {statusLabel(batch.status)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+        </div>
+        {batchesQuery.isLoading && <p>Loading saved batches...</p>}
+        {batchesQuery.error && <p className="pl-audio-test__error" role="alert">{batchesQuery.error.message}</p>}
+        {!batchesQuery.isLoading && batchesQuery.data?.length === 0 && <p>No audio test calls yet.</p>}
+        {batchQuery.isLoading && <p>Loading call events...</p>}
+        {batchQuery.error && <p className="pl-audio-test__error" role="alert">{batchQuery.error.message}</p>}
+        {batchQuery.data && (
+          <div className="pl-audio-test__table-wrap">
+            <table>
+              <thead>
+                <tr><th>#</th><th>Number</th><th>Status</th><th>Duration</th><th>Call history</th></tr>
+              </thead>
+              <tbody>
+                {batchQuery.data.calls.map((call) => (
+                  <tr key={call.id}>
+                    <td>{call.position + 1}</td>
+                    <td>{call.phoneNumber}</td>
+                    <td><span className={`pl-audio-test__badge pl-audio-test__badge--${call.status.toLowerCase()}`}>{statusLabel(call.status)}</span></td>
+                    <td>{formatCallDuration(call.durationSeconds)}</td>
+                    <td>
+                      <ol>
+                        {call.events.map((event) => (
+                          <li key={event.id}>
+                            <time>{formatDateTime(event.createdAt)}</time>
+                            <strong>{statusLabel(event.eventType)}</strong>
+                            {event.detail && <span>{event.detail}</span>}
+                          </li>
+                        ))}
+                      </ol>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
     </InternalLayout>
   );
 }

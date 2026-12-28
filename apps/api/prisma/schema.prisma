@@ -49,6 +49,12 @@ enum CallStatus {
   CANCELLED
 }
 
+enum AudioTestBatchStatus {
+  QUEUED
+  RUNNING
+  COMPLETED
+}
+
 enum CallOutcome {
   PROMISE_TO_PAY
   PAYMENT_DISPUTED
@@ -118,6 +124,8 @@ model Tenant {
   followUps         FollowUp[]
   commitments       PaymentCommitment[]
   invitations       TeamInvitation[]
+  audioTestBatches  AudioTestBatch[]
+  audioTestCalls    AudioTestCall[]
 }
 
 model Permission {
@@ -227,6 +235,58 @@ model Campaign {
   calls     Call[]
 
   @@index([tenantId, status])
+}
+
+model AudioTestBatch {
+  id              String               @id @default(cuid())
+  tenantId        String
+  tenant          Tenant               @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  createdByUserId String
+  status          AudioTestBatchStatus @default(QUEUED)
+  totalCalls      Int
+  startedAt       DateTime?
+  completedAt     DateTime?
+  createdAt       DateTime             @default(now())
+  calls           AudioTestCall[]
+
+  @@index([tenantId, createdAt])
+  @@index([tenantId, status])
+}
+
+model AudioTestCall {
+  id                String           @id @default(cuid())
+  tenantId          String
+  tenant            Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  batchId           String
+  batch             AudioTestBatch   @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  phoneNumber       String
+  position          Int
+  status            CallStatus       @default(QUEUED)
+  providerRequestId String?
+  providerCallId    String?          @unique
+  statusDetail      String?          @db.Text
+  initiatedAt       DateTime?
+  answeredAt        DateTime?
+  endedAt           DateTime?
+  durationSeconds   Int?
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
+  events            AudioTestCallEvent[]
+
+  @@unique([batchId, position])
+  @@index([tenantId, createdAt])
+  @@index([batchId, status])
+}
+
+model AudioTestCallEvent {
+  id             String        @id @default(cuid())
+  audioTestCallId String
+  audioTestCall  AudioTestCall @relation(fields: [audioTestCallId], references: [id], onDelete: Cascade)
+  eventType      String
+  detail         String?       @db.Text
+  createdAt      DateTime      @default(now())
+
+  @@index([audioTestCallId, createdAt])
 }
 
 model Call {
