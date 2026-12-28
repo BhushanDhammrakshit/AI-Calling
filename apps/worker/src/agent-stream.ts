@@ -22,6 +22,7 @@ import {
   buildCallOpeningText,
   buildPaymentCallDateContext,
   finishCallAfterSpeech,
+  InitialGreetingTranscriptGate,
   isTranscriptAcceptable,
   isWrongRecipientResponse,
   MAX_UNPRODUCTIVE_TURNS,
@@ -1359,7 +1360,14 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
       let generation = 0;
       let aiTurnNumber = 0;
       let hasStarted = false;
-      let hasGreeted = false;
+      let streamStopped = false;
+      const greetingTranscriptGate = new InitialGreetingTranscriptGate<{
+        text: string;
+        confidence?: number;
+        languageCode?: string;
+        timestamp: string;
+        speechDurationMs?: number;
+      }>();
       let lastGreetingWaitState = '';
       let replyQueue = Promise.resolve();
       let aiSpeaking = false;
@@ -1367,6 +1375,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
       let vadSpeechSeen = false;
       let vadSpeechStartedAt = 0;
       let vadSpeechEndedAt = 0;
+      let awaitingInitialGreetingTranscript = false;
       let pendingTranscriptConfidence: number | undefined;
       let pendingTranscriptLanguage: string | undefined;
       let pendingTranscriptTimestamp = '';
@@ -1393,6 +1402,13 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
       const silenceTimeoutMs = Number.isFinite(configuredSilenceTimeout) && configuredSilenceTimeout >= 5000
         ? Math.min(configuredSilenceTimeout, 10_000)
         : defaultSilenceTimeoutMs;
+      const preparedGreetingDurationMs = context.preparedGreeting
+        ? Math.ceil(
+          Buffer.from(context.preparedGreeting.audioBase64, 'base64').length
+          / PLIVO_SAMPLE_RATE
+          * 1000,
+        )
+        : 0;
       const configuredExtensionLimit = Number(process.env.PAYMENT_EXTENSION_LIMIT_DAYS ?? 30);
       const extensionLimit = Number.isFinite(configuredExtensionLimit) && configuredExtensionLimit >= 0
         ? configuredExtensionLimit
@@ -1606,6 +1622,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
       const armSilenceTimer = (
         activityGeneration: number,
         expectedStage: ConversationStage,
+        timeoutMs = silenceTimeoutMs,
       ) => {
         if (
           activityGeneration !== speechActivityGeneration
@@ -1624,6 +1641,14 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
             || currentStage !== expectedStage
             || endRequested
           ) {
+            return;
+          }
+
+          if (vadSpeechSeen && vadSpeechStartedAt > vadSpeechEndedAt) {
+            logStreamTiming('call_silence_timeout_deferred_for_speech', {
+              dialogueStage: expectedStage,
+            });
+            armSilenceTimer(activityGeneration, expectedStage, timeoutMs);
             return;
           }
 
@@ -1652,7 +1677,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
               }));
               plivo.close(1011, 'Call outcome could not be saved');
             });
-        }, silenceTimeoutMs);
+        }, timeoutMs);
       };
 
       const requestReply = async (
@@ -2124,24 +2149,36 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           });
       };
 
+      let startGreeting = () => {};
       const transcriptBuffer = new TranscriptTurnBuffer((text) => {
         const confidence = pendingTranscriptConfidence;
         const languageCode = pendingTranscriptLanguage;
         const timestamp = pendingTranscriptTimestamp || new Date().toISOString();
+        const speechIsActive = vadSpeechSeen && vadSpeechStartedAt > vadSpeechEndedAt;
         const speechDurationMs = vadSpeechSeen && vadSpeechEndedAt > vadSpeechStartedAt
           ? vadSpeechEndedAt - vadSpeechStartedAt
           : undefined;
         pendingTranscriptConfidence = undefined;
         pendingTranscriptLanguage = undefined;
         pendingTranscriptTimestamp = '';
-        vadSpeechSeen = false;
-        vadSpeechStartedAt = 0;
-        vadSpeechEndedAt = 0;
+        if (!speechIsActive) {
+          vadSpeechSeen = false;
+          vadSpeechStartedAt = 0;
+          vadSpeechEndedAt = 0;
+        }
+        const transcript = { text, confidence, languageCode, timestamp, speechDurationMs };
+        if (greetingTranscriptGate.shouldQueueTranscript) {
+          if (greetingTranscriptGate.enqueue(transcript)) {
+            awaitingInitialGreetingTranscript = false;
+            if (!speechIsActive) startGreeting();
+          }
+          return;
+        }
         handleTranscript(text, confidence, languageCode, timestamp, speechDurationMs);
       });
 
-      const greetWhenReady = () => {
-        if (hasGreeted) return;
+      startGreeting = () => {
+        if (greetingTranscriptGate.hasStarted || streamStopped) return;
         const sttReady = sarvam.readyState === WebSocket.OPEN;
         if (!hasStarted || !sttReady) {
           const waitState = !hasStarted && !sttReady
@@ -2159,10 +2196,12 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           }
           return;
         }
-        hasGreeted = true;
+        if (!greetingTranscriptGate.start()) return;
+        awaitingInitialGreetingTranscript = !greetingTranscriptGate.hasPendingTranscript;
         const speechText = context.preparedGreeting?.text ?? openingMessage(context);
         logStreamTiming('call_greeting_triggered', {
           audioSource: context.preparedGreeting ? 'prepared' : 'live_tts',
+          trigger: 'customer_speech',
         });
         const response: StructuredAiResponse = {
           speech_text: speechText,
@@ -2176,14 +2215,28 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         const preparedAudio = context.preparedGreeting
           ? Buffer.from(context.preparedGreeting.audioBase64, 'base64')
           : undefined;
-        void requestReply('', 'GREETING', response, preparedAudio).catch((error: unknown) => {
-          console.error(JSON.stringify({
-            event: 'voice_greeting_failed',
-            callId,
-            message: error instanceof Error ? error.message : 'unknown error',
-          }));
-          plivo.close(1011, 'Voice greeting failed');
-        });
+        void requestReply('', 'GREETING', response, preparedAudio)
+          .then(() => {
+            transcriptBuffer.flush();
+            const pendingTranscript = greetingTranscriptGate.complete();
+            if (pendingTranscript) {
+              handleTranscript(
+                pendingTranscript.text,
+                pendingTranscript.confidence,
+                pendingTranscript.languageCode,
+                pendingTranscript.timestamp,
+                pendingTranscript.speechDurationMs,
+              );
+            }
+          })
+          .catch((error: unknown) => {
+            console.error(JSON.stringify({
+              event: 'voice_greeting_failed',
+              callId,
+              message: error instanceof Error ? error.message : 'unknown error',
+            }));
+            plivo.close(1011, 'Voice greeting failed');
+          });
       };
 
       let persistAudioDump = async () => {};
@@ -2295,7 +2348,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         for (const audio of audioQueue.splice(0)) {
           sarvam.transcribe(audio.wavAudio, audio.pcmAudio);
         }
-        greetWhenReady();
+        if (greetingTranscriptGate.hasPendingTranscript) startGreeting();
       });
 
       sarvam.onMessage((event) => {
@@ -2321,6 +2374,10 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
             speechDurationMs: Math.max(0, vadSpeechEndedAt - vadSpeechStartedAt),
           });
           transcriptBuffer.flush();
+          if (!greetingTranscriptGate.hasStarted) {
+            awaitingInitialGreetingTranscript = !greetingTranscriptGate.hasPendingTranscript;
+            startGreeting();
+          }
         } else if (
           event.type === 'data'
           && data
@@ -2328,7 +2385,11 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           && typeof data.transcript === 'string'
           && data.transcript.trim()
         ) {
-          if (aiSpeaking || turnLocked || endRequested) {
+          if (
+            (aiSpeaking && !(greetingTranscriptGate.isPlaying && awaitingInitialGreetingTranscript))
+            || turnLocked
+            || endRequested
+          ) {
             transcriptBuffer.clear();
             console.info(JSON.stringify({
               event: 'voice_stt_ignored',
@@ -2397,7 +2458,12 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
             queuedForMs: Math.round(performance.now() - receivedAt),
             earlyMessagesBuffered: bufferedMessageCount,
           });
-          greetWhenReady();
+          armSilenceTimer(
+            speechActivityGeneration,
+            currentStage,
+            silenceTimeoutMs + preparedGreetingDurationMs,
+          );
+          if (greetingTranscriptGate.hasPendingTranscript) startGreeting();
         } else if (event.event === 'media' && event.media?.payload) {
           const mulaw = Buffer.from(event.media.payload, 'base64');
           const pcm8k = mulawToPcm(mulaw);
@@ -2408,6 +2474,8 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           );
           sendAudioToStt(pcm16k);
         } else if (event.event === 'stop') {
+          streamStopped = true;
+          clearSilenceTimer();
           callHangupReason = callHangupReason || 'plivo_stream_stop';
           transcriptBuffer.flush();
           if (sarvam.readyState === WebSocket.OPEN) {
@@ -2435,7 +2503,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           callId,
           streamElapsedMs: Math.round(performance.now() - streamConnectedAt),
           streamStarted: hasStarted,
-          greetingStarted: hasGreeted,
+          greetingStarted: greetingTranscriptGate.hasStarted,
           reason: callHangupReason,
           socketCode: code,
           socketReason: reason.toString(),

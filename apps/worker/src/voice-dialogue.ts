@@ -59,6 +59,47 @@ export class TranscriptTurnBuffer {
   }
 }
 
+export class InitialGreetingTranscriptGate<T> {
+  private state: 'waiting' | 'playing' | 'complete' = 'waiting';
+  private pendingTranscript: T | undefined;
+
+  get hasStarted(): boolean {
+    return this.state !== 'waiting';
+  }
+
+  get isPlaying(): boolean {
+    return this.state === 'playing';
+  }
+
+  get shouldQueueTranscript(): boolean {
+    return this.state !== 'complete';
+  }
+
+  get hasPendingTranscript(): boolean {
+    return this.pendingTranscript !== undefined;
+  }
+
+  enqueue(transcript: T): boolean {
+    if (!this.shouldQueueTranscript || this.pendingTranscript !== undefined) return false;
+    this.pendingTranscript = transcript;
+    return true;
+  }
+
+  start(): boolean {
+    if (this.state !== 'waiting') return false;
+    this.state = 'playing';
+    return true;
+  }
+
+  complete(): T | undefined {
+    if (this.state !== 'playing') return undefined;
+    this.state = 'complete';
+    const transcript = this.pendingTranscript;
+    this.pendingTranscript = undefined;
+    return transcript;
+  }
+}
+
 function dateKeyInTimeZone(value: Date, timeZone: string): string {
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone,

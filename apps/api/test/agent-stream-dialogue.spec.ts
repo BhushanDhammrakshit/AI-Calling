@@ -14,6 +14,7 @@ import {
   buildCallOpeningText,
   buildPaymentCallDateContext,
   finishCallAfterSpeech,
+  InitialGreetingTranscriptGate,
   isTranscriptAcceptable,
   isWrongRecipientResponse,
   MAX_UNPRODUCTIVE_TURNS,
@@ -42,6 +43,24 @@ describe('AgentStream transcript turns', () => {
 
     expect(utterances).toEqual(['I have problems at home, I need time']);
     expect(mergeTranscriptFragments('4-5', 'months')).toBe('4-5 months');
+  });
+
+  it('holds the first customer transcript until the greeting audio finishes', () => {
+    const gate = new InitialGreetingTranscriptGate<string>();
+
+    expect(gate.enqueue('hello')).toBe(true);
+    expect(gate.hasStarted).toBe(false);
+    expect(gate.start()).toBe(true);
+    expect(gate.isPlaying).toBe(true);
+    expect(gate.enqueue('second utterance')).toBe(false);
+    expect(gate.complete()).toBe('hello');
+    expect(gate.shouldQueueTranscript).toBe(false);
+    expect(gate.enqueue('I can pay Friday')).toBe(false);
+
+    const transcriptAfterVadEnd = new InitialGreetingTranscriptGate<string>();
+    expect(transcriptAfterVadEnd.start()).toBe(true);
+    expect(transcriptAfterVadEnd.enqueue('hello')).toBe(true);
+    expect(transcriptAfterVadEnd.complete()).toBe('hello');
   });
 
   it('filters low-confidence and unsupported-language transcripts but keeps short answers', () => {
