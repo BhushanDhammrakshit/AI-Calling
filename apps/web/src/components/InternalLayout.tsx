@@ -1,5 +1,8 @@
-import { ReactNode } from 'react';
+import { ReactNode, useEffect, useMemo, useState } from 'react';
+import { Link, useLocation } from 'react-router-dom';
+import { Command, Moon, Search, Sun, X } from 'lucide-react';
 import AppSidebar, { AppPage } from './AppSidebar';
+import { PageHeader } from './InternalUi';
 
 interface InternalLayoutProps {
   active: AppPage;
@@ -9,7 +12,22 @@ interface InternalLayoutProps {
   description?: string;
   actions?: ReactNode;
   children: ReactNode;
+  providerStatus?: string;
 }
+
+const pages = [
+  { title: 'Overview', to: '/dashboard' },
+  { title: 'Calls', to: '/calls' },
+  { title: 'Follow-ups', to: '/operations' },
+  { title: 'Customers', to: '/customers' },
+  { title: 'Campaigns', to: '/campaigns' },
+  { title: 'Reports', to: '/reports' },
+  { title: 'Agent', to: '/agent' },
+  { title: 'Compliance', to: '/compliance' },
+  { title: 'Team', to: '/team' },
+  { title: 'Business profile', to: '/profile' },
+  { title: 'Test AI', to: '/ai-test' },
+];
 
 export default function InternalLayout({
   active,
@@ -19,21 +37,88 @@ export default function InternalLayout({
   description,
   actions,
   children,
+  providerStatus,
 }: InternalLayoutProps) {
+  const location = useLocation();
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchTerm, setSearchTerm] = useState('');
+  const [darkMode, setDarkMode] = useState(() => localStorage.getItem('promiseLineTheme') === 'dark');
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const filteredPages = useMemo(
+    () => pages.filter((page) => page.title.toLowerCase().includes(searchTerm.toLowerCase())),
+    [searchTerm],
+  );
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = darkMode ? 'dark' : 'light';
+    localStorage.setItem('promiseLineTheme', darkMode ? 'dark' : 'light');
+  }, [darkMode]);
+
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setSearchOpen(true);
+      }
+      if (event.key === 'Escape') {
+        setSearchOpen(false);
+        setNotificationsOpen(false);
+      }
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
   return (
-    <main className={`internal-shell ${theme === 'landing' ? 'internal-shell--landing' : ''}`}>
+    <main className={`internal-shell${theme === 'landing' ? ' internal-shell--landing' : ''}`}>
       <AppSidebar active={active} />
       <section className="internal-content">
-        <header className="internal-page-header">
-          <div>
-            <p className="internal-eyebrow">{eyebrow}</p>
-            <h1>{title}</h1>
-            {description && <p className="internal-description">{description}</p>}
+        <div className="pl-topbar">
+          <div className="pl-topbar__crumbs"><span>Workspace</span><span aria-hidden="true">/</span><strong>{title}</strong></div>
+          <div className="pl-topbar__actions">
+            <button className="pl-search-trigger" type="button" onClick={() => setSearchOpen(true)} aria-label="Search pages">
+              <Search size={16} /><span>Search</span><kbd><Command size={11} /> K</kbd>
+            </button>
+            {providerStatus && (
+              <span className={`pl-health-chip pl-health-chip--${providerStatus.toLowerCase()}`}>
+                <span aria-hidden="true" />Provider {providerStatus.toLowerCase()}
+              </span>
+            )}
+            <div className="pl-notifications">
+              <button className="pl-icon-button" type="button" aria-label="Notifications" aria-expanded={notificationsOpen} onClick={() => setNotificationsOpen((open) => !open)}>
+                <span className="pl-notification-dot" aria-hidden="true" />
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" /></svg>
+              </button>
+              {notificationsOpen && <div className="pl-popover"><strong>You’re all caught up</strong><p>New call and payment updates will appear here.</p></div>}
+            </div>
+            <button className="pl-icon-button" type="button" aria-label={darkMode ? 'Switch to light theme' : 'Switch to dark theme'} onClick={() => setDarkMode((current) => !current)}>
+              {darkMode ? <Sun size={17} /> : <Moon size={17} />}
+            </button>
+            <Link className="pl-workspace-chip" to="/profile"><span className="pl-workspace-avatar">P</span><span>My workspace</span></Link>
+            <Link className="internal-primary-button pl-call-now" to="/customers"><span aria-hidden="true">+</span> Call now</Link>
           </div>
-          {actions && <div className="internal-header-actions">{actions}</div>}
-        </header>
+        </div>
+        <div className="pl-breadcrumb-mobile" aria-label="Breadcrumb"><span>Workspace</span><span aria-hidden="true">/</span>{title}</div>
+        <PageHeader eyebrow={eyebrow} title={title} description={description} actions={actions} />
         {children}
       </section>
+      {searchOpen && (
+        <div className="pl-overlay" onMouseDown={(event) => event.target === event.currentTarget && setSearchOpen(false)}>
+          <section className="pl-command" role="dialog" aria-modal="true" aria-label="Search PromiseLine">
+            <div className="pl-command__input"><Search size={18} /><input autoFocus placeholder="Search pages..." value={searchTerm} onChange={(event) => setSearchTerm(event.target.value)} aria-label="Search pages" /><button type="button" aria-label="Close search" onClick={() => setSearchOpen(false)}><X size={17} /></button></div>
+            <p className="pl-command__label">Navigation</p>
+            <div className="pl-command__results">
+              {filteredPages.map((page) => (
+                <Link key={page.to} to={page.to} onClick={() => { setSearchOpen(false); setSearchTerm(''); }} aria-current={location.pathname === page.to ? 'page' : undefined}>
+                  {page.title}<span>Open</span>
+                </Link>
+              ))}
+              {filteredPages.length === 0 && <p>No pages match “{searchTerm}”.</p>}
+            </div>
+            <footer><span><kbd>Esc</kbd> Close</span><span>Search workspace pages</span></footer>
+          </section>
+        </div>
+      )}
     </main>
   );
 }

@@ -1,4 +1,23 @@
+import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import {
+  Activity,
+  Bot,
+  BriefcaseBusiness,
+  Building2,
+  ChevronLeft,
+  ChevronRight,
+  CircleDollarSign,
+  FileBarChart,
+  Headset,
+  LayoutDashboard,
+  LogOut,
+  Phone,
+  Settings2,
+  ShieldCheck,
+  Users,
+  WalletCards,
+} from 'lucide-react';
 import BrandLogo from './BrandLogo';
 
 export type AppPage =
@@ -9,25 +28,53 @@ export type AppPage =
   | 'operations'
   | 'ai-test'
   | 'team'
-  | 'profile';
+  | 'profile'
+  | 'agent'
+  | 'compliance'
+  | 'reports';
 
 interface AppSidebarProps {
   active: AppPage;
 }
 
-const navigation: Array<{ page: AppPage; label: string; to: string }> = [
-  { page: 'dashboard', label: 'Dashboard', to: '/dashboard' },
-  { page: 'customers', label: 'Customers', to: '/customers' },
-  { page: 'campaigns', label: 'Campaigns', to: '/campaigns' },
-  { page: 'calls', label: 'Call history', to: '/calls' },
-  { page: 'operations', label: 'Follow-ups & payments', to: '/operations' },
-  { page: 'ai-test', label: 'Test AI', to: '/ai-test' },
-  { page: 'team', label: 'Team', to: '/team' },
-  { page: 'profile', label: 'Business profile', to: '/profile' },
+const navigation = [
+  {
+    label: 'Operate',
+    items: [
+      { page: 'dashboard' as const, label: 'Overview', to: '/dashboard', icon: LayoutDashboard },
+      { page: 'calls' as const, label: 'Calls', to: '/calls', icon: Phone },
+      { page: 'operations' as const, label: 'Follow-ups', to: '/operations', icon: Activity },
+    ],
+  },
+  {
+    label: 'Manage',
+    items: [
+      { page: 'customers' as const, label: 'Customers', to: '/customers', icon: Users },
+      { page: 'campaigns' as const, label: 'Campaigns', to: '/campaigns', icon: Headset },
+      { page: 'reports' as const, label: 'Reports', to: '/reports', icon: FileBarChart },
+    ],
+  },
+  {
+    label: 'Configure',
+    items: [
+      { page: 'agent' as const, label: 'Agent', to: '/agent', icon: Bot },
+      { page: 'compliance' as const, label: 'Compliance', to: '/compliance', icon: ShieldCheck },
+      { page: 'team' as const, label: 'Team', to: '/team', icon: Users },
+      { page: 'profile' as const, label: 'Business profile', to: '/profile', icon: Building2 },
+    ],
+  },
 ];
 
 export default function AppSidebar({ active }: AppSidebarProps) {
   const navigate = useNavigate();
+  const [collapsed, setCollapsed] = useState(() => localStorage.getItem('sidebarCollapsed') === 'true');
+
+  function toggleCollapsed() {
+    setCollapsed((current) => {
+      localStorage.setItem('sidebarCollapsed', String(!current));
+      return !current;
+    });
+  }
 
   function logout() {
     localStorage.removeItem('accessToken');
@@ -36,31 +83,60 @@ export default function AppSidebar({ active }: AppSidebarProps) {
   }
 
   return (
-    <aside className="app-sidebar">
-      <Link className="app-sidebar__brand-link" to="/dashboard" aria-label="PromiseLine dashboard">
+    <aside className={`app-sidebar${collapsed ? ' app-sidebar--collapsed' : ''}`}>
+      <Link className="app-sidebar__brand-link" to="/dashboard" aria-label="PromiseLine overview">
         <BrandLogo inverse />
       </Link>
-      <nav className="app-sidebar__nav">
-        {navigation.map((item) => (
-          <Link
-            key={item.page}
-            className={`app-sidebar__link ${
-              active === item.page
-                ? 'app-sidebar__link--active'
-                : ''
-            }`}
-            to={item.to}
-          >
-            {item.label}
-          </Link>
-        ))}
-      </nav>
       <button
-        className="app-sidebar__logout"
+        className="app-sidebar__collapse"
         type="button"
-        onClick={logout}
+        onClick={toggleCollapsed}
+        aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+        title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
       >
-        Log out
+        {collapsed ? <ChevronRight size={16} /> : <ChevronLeft size={16} />}
+      </button>
+      <nav className="app-sidebar__nav" aria-label="Primary navigation">
+        {navigation.map((group) => (
+          <div className="app-sidebar__group" key={group.label}>
+            {!collapsed && <p className="app-sidebar__group-label">{group.label}</p>}
+            {group.items.map(({ page, label, to, icon: Icon }) => (
+              <Link
+                key={page}
+                className={`app-sidebar__link${active === page ? ' app-sidebar__link--active' : ''}`}
+                to={to}
+                aria-current={active === page ? 'page' : undefined}
+                title={collapsed ? label : undefined}
+              >
+                <Icon size={17} strokeWidth={1.8} aria-hidden="true" />
+                {!collapsed && <span>{label}</span>}
+              </Link>
+            ))}
+          </div>
+        ))}
+        <div className="app-sidebar__group">
+          {!collapsed && <p className="app-sidebar__group-label">Workspace</p>}
+          <Link
+            className={`app-sidebar__link${active === 'ai-test' ? ' app-sidebar__link--active' : ''}`}
+            to="/ai-test"
+            aria-current={active === 'ai-test' ? 'page' : undefined}
+            title={collapsed ? 'Test AI' : undefined}
+          >
+            <Settings2 size={17} strokeWidth={1.8} aria-hidden="true" />
+            {!collapsed && <span>Test AI</span>}
+          </Link>
+          {!collapsed && (
+            <div className="app-sidebar__plan">
+              <CircleDollarSign size={16} aria-hidden="true" />
+              <span>Payments workspace</span>
+              <WalletCards size={15} aria-hidden="true" />
+            </div>
+          )}
+        </div>
+      </nav>
+      <button className="app-sidebar__logout" type="button" onClick={logout} title={collapsed ? 'Log out' : undefined}>
+        <LogOut size={17} aria-hidden="true" />
+        {!collapsed && <span>Log out</span>}
       </button>
     </aside>
   );

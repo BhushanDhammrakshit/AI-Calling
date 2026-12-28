@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiRequest } from '../lib/api';
+import { formatDateTime } from '../lib/formatters';
 import InternalLayout from '../components/InternalLayout';
 
 interface Customer {
@@ -898,7 +899,7 @@ export default function AiTestPage() {
                       <td className="px-3 py-3">{call.campaign?.name ?? 'Default payment reminder'}</td>
                       <td className="px-3 py-3">{call.status.replaceAll('_', ' ')}</td>
                       <td className="px-3 py-3">{call.outcome?.replaceAll('_', ' ') ?? '—'}</td>
-                      <td className="px-3 py-3">{new Date(call.createdAt).toLocaleString()}</td>
+                      <td className="px-3 py-3">{formatDateTime(call.createdAt)}</td>
                     </tr>
                   ))}
                 </tbody>

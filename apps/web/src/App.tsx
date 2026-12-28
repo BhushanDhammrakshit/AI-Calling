@@ -4,13 +4,18 @@ import AuthPage from './pages/AuthPage';
 import RegisterPage from './pages/RegisterPage';
 import CustomersPage from './pages/CustomersPage';
 import CampaignsPage from './pages/CampaignsPage';
+import CampaignDetailPage from './pages/CampaignDetailPage';
 import CallsPage from './pages/CallsPage';
+import CallDetailPage from './pages/CallDetailPage';
 import OperationsPage from './pages/OperationsPage';
 import TeamPage from './pages/TeamPage';
 import AcceptInvitePage from './pages/AcceptInvitePage';
 import AiTestPage from './pages/AiTestPage';
 import LandingPage from './pages/LandingPage';
 import ProfilePage from './pages/ProfilePage';
+import AgentPage from './pages/AgentPage';
+import CompliancePage from './pages/CompliancePage';
+import ReportsPage from './pages/ReportsPage';
 
 export default function App() {
   return (
@@ -28,8 +33,16 @@ export default function App() {
         element={localStorage.getItem('accessToken') ? <CampaignsPage /> : <Navigate to="/login" replace />}
       />
       <Route
+        path="/campaigns/:campaignId"
+        element={localStorage.getItem('accessToken') ? <CampaignDetailPage /> : <Navigate to="/login" replace />}
+      />
+      <Route
         path="/calls"
         element={localStorage.getItem('accessToken') ? <CallsPage /> : <Navigate to="/login" replace />}
+      />
+      <Route
+        path="/calls/:callId"
+        element={localStorage.getItem('accessToken') ? <CallDetailPage /> : <Navigate to="/login" replace />}
       />
       <Route
         path="/operations"
@@ -42,6 +55,18 @@ export default function App() {
       <Route
         path="/team"
         element={localStorage.getItem('accessToken') ? <TeamPage /> : <Navigate to="/login" replace />}
+      />
+      <Route
+        path="/agent"
+        element={localStorage.getItem('accessToken') ? <AgentPage /> : <Navigate to="/login" replace />}
+      />
+      <Route
+        path="/compliance"
+        element={localStorage.getItem('accessToken') ? <CompliancePage /> : <Navigate to="/login" replace />}
+      />
+      <Route
+        path="/reports"
+        element={localStorage.getItem('accessToken') ? <ReportsPage /> : <Navigate to="/login" replace />}
       />
       <Route
         path="/profile"

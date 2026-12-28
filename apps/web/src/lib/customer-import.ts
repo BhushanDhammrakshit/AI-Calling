@@ -11,6 +11,22 @@ export interface CustomerImportRow {
   consentStatus?: 'UNVERIFIED' | 'CONSENTED' | 'OPTED_OUT';
 }
 
+export type CustomerCsvField = keyof CustomerImportRow;
+
+export interface CustomerCsvPreviewRow {
+  rowNumber: number;
+  values: string[];
+  error?: string;
+}
+
+export interface CustomerCsvPreview {
+  headers: string[];
+  rows: CustomerCsvPreviewRow[];
+  customers: CustomerImportRow[];
+}
+
+export type CustomerCsvMapping = Partial<Record<CustomerCsvField, string>>;
+
 function parseRecords(content: string): string[][] {
   const records: string[][] = [];
   let record: string[] = [];
@@ -58,58 +74,94 @@ function isConsentStatus(value: string): value is NonNullable<CustomerImportRow[
   return value === 'UNVERIFIED' || value === 'CONSENTED' || value === 'OPTED_OUT';
 }
 
-export function parseCustomerCsv(content: string): CustomerImportRow[] {
+export function readCustomerCsvHeaders(content: string): string[] {
+  const records = parseRecords(content.replace(/^\uFEFF/, ''));
+  if (records.length < 2) throw new Error('The CSV must include a header and at least one customer');
+  return records[0].map((header) => header.trim());
+}
+
+export function previewCustomerCsv(content: string, mapping: CustomerCsvMapping = {}): CustomerCsvPreview {
   const records = parseRecords(content.replace(/^\uFEFF/, ''));
   if (records.length < 2) throw new Error('The CSV must include a header and at least one customer');
 
-  const headers = records[0].map(normalizeHeader);
-  const column = (name: string) => headers.indexOf(name);
-  const nameColumn = column('customername');
-  const mobileColumn = column('mobilenumber');
+  const sourceHeaders = records[0].map((header) => header.trim());
+  const normalizedHeaders = sourceHeaders.map(normalizeHeader);
+  const fields: CustomerCsvField[] = [
+    'customerName',
+    'mobileNumber',
+    'email',
+    'preferredLanguage',
+    'contractNumber',
+    'purchaseDescription',
+    'pendingAmount',
+    'dueDate',
+    'consentSource',
+    'consentStatus',
+  ];
+  const columns = Object.fromEntries(fields.map((field) => {
+    const mappedHeader = mapping[field];
+    const position = mappedHeader
+      ? sourceHeaders.indexOf(mappedHeader)
+      : normalizedHeaders.indexOf(normalizeHeader(field));
+    return [field, position];
+  })) as Record<CustomerCsvField, number>;
+  const nameColumn = columns.customerName;
+  const mobileColumn = columns.mobileNumber;
   if (nameColumn < 0 || mobileColumn < 0) {
-    throw new Error('CSV headers must include customerName and mobileNumber');
+    throw new Error('Map columns for customer name and mobile number before previewing');
   }
 
-  const customers = records.slice(1).map((record, rowIndex) => {
-    const value = (name: string) => {
-      const position = column(name);
+  const customers: CustomerImportRow[] = [];
+  const rows = records.slice(1).map((record, rowIndex) => {
+    const value = (field: CustomerCsvField) => {
+      const position = columns[field];
       return position < 0 ? '' : (record[position] ?? '').trim();
     };
-    const customerName = (record[nameColumn] ?? '').trim();
-    const mobileNumber = (record[mobileColumn] ?? '').trim();
+    const customerName = value('customerName');
+    const mobileNumber = value('mobileNumber');
+    let error: string | undefined;
     if (!customerName || !mobileNumber) {
-      throw new Error(`Customer name and mobile number are required on CSV row ${rowIndex + 2}`);
+      error = `Customer name and mobile number are required on CSV row ${rowIndex + 2}`;
     }
 
-    const amountValue = value('pendingamount');
+    const amountValue = value('pendingAmount');
     const pendingAmount = amountValue ? Number(amountValue) : undefined;
-    if (amountValue && (pendingAmount === undefined || !Number.isFinite(pendingAmount) || pendingAmount < 0)) {
-      throw new Error(`Pending amount must be a non-negative number on CSV row ${rowIndex + 2}`);
+    if (!error && amountValue && (pendingAmount === undefined || !Number.isFinite(pendingAmount) || pendingAmount < 0)) {
+      error = `Pending amount must be a non-negative number on CSV row ${rowIndex + 2}`;
     }
 
-    const consent = value('consentstatus').toUpperCase() || 'UNVERIFIED';
-    if (!isConsentStatus(consent)) {
-      throw new Error(`Consent status is invalid on CSV row ${rowIndex + 2}`);
+    const consent = value('consentStatus').toUpperCase() || 'UNVERIFIED';
+    if (!error && !isConsentStatus(consent)) {
+      error = `Consent status is invalid on CSV row ${rowIndex + 2}`;
     }
-    const consentSource = value('consentsource');
-    if (consent === 'CONSENTED' && !consentSource) {
-      throw new Error(`Consent source is required on CSV row ${rowIndex + 2}`);
+    const consentSource = value('consentSource');
+    if (!error && consent === 'CONSENTED' && !consentSource) {
+      error = `Consent source is required on CSV row ${rowIndex + 2}`;
     }
 
-    return {
+    if (!error) customers.push({
       customerName,
       mobileNumber,
       email: value('email') || undefined,
-      preferredLanguage: value('preferredlanguage') || undefined,
-      contractNumber: value('contractnumber') || undefined,
-      purchaseDescription: value('purchasedescription') || undefined,
+      preferredLanguage: value('preferredLanguage') || undefined,
+      contractNumber: value('contractNumber') || undefined,
+      purchaseDescription: value('purchaseDescription') || undefined,
       pendingAmount,
-      dueDate: value('duedate') || undefined,
+      dueDate: value('dueDate') || undefined,
       consentSource: consentSource || undefined,
-      consentStatus: consent,
-    };
+      consentStatus: isConsentStatus(consent) ? consent : 'UNVERIFIED',
+    });
+    return { rowNumber: rowIndex + 2, values: record, error };
   });
 
-  if (customers.length > 500) throw new Error('Import up to 500 customers per CSV file');
-  return customers;
+  if (rows.length > 500) throw new Error('Import up to 500 customers per CSV file');
+  return { headers: sourceHeaders, rows, customers };
+}
+
+export function parseCustomerCsv(content: string): CustomerImportRow[] {
+  const preview = previewCustomerCsv(content);
+  if (preview.rows.some((row) => row.error)) {
+    throw new Error(preview.rows.find((row) => row.error)?.error ?? 'The CSV contains invalid rows');
+  }
+  return preview.customers;
 }

@@ -1,17 +1,36 @@
-import { FormEvent, useRef, useState } from 'react';
+import { FormEvent, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link, useNavigate } from 'react-router-dom';
+import { ArrowLeft, ArrowRight, FileUp, Search, UserPlus, X } from 'lucide-react';
 import { apiRequest } from '../lib/api';
-import { CustomerImportRow, parseCustomerCsv } from '../lib/customer-import';
+import { formatDate, formatMoney, formatStatus } from '../lib/formatters';
+import { canViewAIDebug, isViewer } from '../lib/user-role';
+import {
+  CustomerCsvField,
+  CustomerCsvMapping,
+  CustomerCsvPreview,
+  CustomerImportRow,
+  previewCustomerCsv,
+  readCustomerCsvHeaders,
+} from '../lib/customer-import';
 import InternalLayout from '../components/InternalLayout';
-import { StatCard, StatusPill, statusTone } from '../components/InternalUi';
+import {
+  Button,
+  Card,
+  DateText,
+  Dialog,
+  Drawer,
+  EmptyState,
+  Input,
+  MoneyText,
+  PhoneText,
+  Select,
+  Skeleton,
+  StatCard,
+  StatusBadge,
+} from '../components/InternalUi';
 
-type PaymentStatus =
-  | 'PENDING'
-  | 'PROMISE_TO_PAY'
-  | 'PAID'
-  | 'AWAITING_VERIFICATION'
-  | 'DISPUTED'
-  | 'REFUSED';
+type PaymentStatus = 'PENDING' | 'PROMISE_TO_PAY' | 'PAID' | 'AWAITING_VERIFICATION' | 'DISPUTED' | 'REFUSED';
 
 interface Customer {
   id: string;
@@ -27,6 +46,8 @@ interface Customer {
   paymentStatus: PaymentStatus;
   consentStatus: string | null;
   consentSource: string | null;
+  consentRecordedAt?: string | null;
+  optedOutAt?: string | null;
   customerNotes: string | null;
   createdAt: string;
 }
@@ -38,7 +59,7 @@ interface CustomerList {
   pageSize: number;
 }
 
-interface NewCustomer {
+interface CustomerForm {
   customerName: string;
   mobileNumber: string;
   email: string;
@@ -70,7 +91,18 @@ interface CustomerPayload {
   customerNotes?: string | null;
 }
 
-const initialForm: NewCustomer = {
+interface CustomerCall {
+  id: string;
+  status: string;
+  outcomeType: string | null;
+  outcome: string | null;
+  initiatedAt: string | null;
+  createdAt: string;
+  summary: string | null;
+  customer: { id: string };
+}
+
+const initialForm: CustomerForm = {
   customerName: '',
   mobileNumber: '',
   email: '',
@@ -81,120 +113,283 @@ const initialForm: NewCustomer = {
   pendingAmount: '',
   dueDate: '',
   paymentStatus: 'PENDING',
-  consentStatus: 'CONSENTED',
+  consentStatus: 'UNVERIFIED',
   consentSource: '',
   customerNotes: '',
 };
 
-const paymentStatuses: PaymentStatus[] = [
-  'PENDING',
-  'PROMISE_TO_PAY',
-  'PAID',
-  'AWAITING_VERIFICATION',
-  'DISPUTED',
-  'REFUSED',
+const paymentStatuses: PaymentStatus[] = ['PENDING', 'PROMISE_TO_PAY', 'PAID', 'AWAITING_VERIFICATION', 'DISPUTED', 'REFUSED'];
+const importFields: Array<{ field: CustomerCsvField; label: string; required?: boolean }> = [
+  { field: 'customerName', label: 'Customer name', required: true },
+  { field: 'mobileNumber', label: 'Mobile number', required: true },
+  { field: 'email', label: 'Email' },
+  { field: 'preferredLanguage', label: 'Preferred language' },
+  { field: 'contractNumber', label: 'Contract number' },
+  { field: 'purchaseDescription', label: 'Purchase description' },
+  { field: 'pendingAmount', label: 'Pending amount' },
+  { field: 'dueDate', label: 'Due date' },
+  { field: 'consentSource', label: 'Consent source' },
+  { field: 'consentStatus', label: 'Consent status' },
 ];
+
+function inferMapping(headers: string[]): CustomerCsvMapping {
+  const normalize = (value: string) => value.toLowerCase().replace(/[\s_-]/g, '');
+  return Object.fromEntries(importFields.flatMap(({ field }) => {
+    const header = headers.find((candidate) => normalize(candidate) === normalize(field));
+    return header ? [[field, header]] : [];
+  })) as CustomerCsvMapping;
+}
+
+function customerPayload(form: CustomerForm): CustomerPayload {
+  return {
+    ...form,
+    customerName: form.customerName.trim(),
+    mobileNumber: form.mobileNumber.trim(),
+    email: form.email.trim() || null,
+    preferredLanguage: form.preferredLanguage || null,
+    contractNumber: form.contractNumber.trim() || null,
+    contractAmount: form.contractAmount ? Number(form.contractAmount) : null,
+    purchaseDescription: form.purchaseDescription.trim() || null,
+    pendingAmount: form.pendingAmount ? Number(form.pendingAmount) : null,
+    dueDate: form.dueDate || null,
+    customerNotes: form.customerNotes.trim() || null,
+    consentSource: form.consentSource.trim() || null,
+  };
+}
+
+function CustomerFormFields({ form, update }: { form: CustomerForm; update: <K extends keyof CustomerForm>(field: K, value: CustomerForm[K]) => void }) {
+  return (
+    <div className="pl-form-grid">
+      <label>Name <span aria-hidden="true">*</span><Input autoFocus maxLength={200} required value={form.customerName} onChange={(event) => update('customerName', event.target.value)} /></label>
+      <label>Mobile number <span aria-hidden="true">*</span><Input type="tel" maxLength={32} required value={form.mobileNumber} onChange={(event) => update('mobileNumber', event.target.value)} /></label>
+      <label>Email<Input type="email" maxLength={254} value={form.email} onChange={(event) => update('email', event.target.value)} /></label>
+      <label>Preferred language<Select value={form.preferredLanguage} onChange={(event) => update('preferredLanguage', event.target.value)}>
+        {['Hindi', 'Marathi', 'English', 'Gujarati', 'Tamil', 'Telugu', 'Kannada', 'Bengali'].map((language) => <option key={language}>{language}</option>)}
+      </Select></label>
+      <label>Consent status<Select value={form.consentStatus} onChange={(event) => update('consentStatus', event.target.value)}>
+        <option value="UNVERIFIED">Not verified</option><option value="CONSENTED">Consent verified</option><option value="OPTED_OUT">Opted out</option>
+      </Select></label>
+      {form.consentStatus === 'CONSENTED' && <label>Consent source <span aria-hidden="true">*</span><Input required maxLength={200} value={form.consentSource} onChange={(event) => update('consentSource', event.target.value)} placeholder="Signed form, website opt-in…" /></label>}
+      <label>Contract number<Input maxLength={100} value={form.contractNumber} onChange={(event) => update('contractNumber', event.target.value)} /></label>
+      <label>Contract amount<Input type="number" min="0" step="0.01" value={form.contractAmount} onChange={(event) => update('contractAmount', event.target.value)} /></label>
+      <label>Pending amount<Input type="number" min="0" step="0.01" value={form.pendingAmount} onChange={(event) => update('pendingAmount', event.target.value)} /></label>
+      <label>Due date<Input type="date" value={form.dueDate} onChange={(event) => update('dueDate', event.target.value)} /></label>
+      <label className="pl-form-grid__wide">What the customer bought<Input maxLength={2000} value={form.purchaseDescription} onChange={(event) => update('purchaseDescription', event.target.value)} /></label>
+      <label>Payment status<Select value={form.paymentStatus} onChange={(event) => update('paymentStatus', event.target.value as PaymentStatus)}>
+        {paymentStatuses.map((status) => <option key={status} value={status}>{formatStatus(status)}</option>)}
+      </Select></label>
+      <label className="pl-form-grid__wide">Customer notes<Input maxLength={2000} value={form.customerNotes} onChange={(event) => update('customerNotes', event.target.value)} /></label>
+    </div>
+  );
+}
+
+function CustomerDetailDrawer({
+  customerId,
+  onClose,
+  onEdit,
+  onCall,
+}: {
+  customerId: string | null;
+  onClose: () => void;
+  onEdit: (customer: Customer) => void;
+  onCall: (customer: Customer) => void;
+}) {
+  const customerQuery = useQuery({
+    queryKey: ['customer', customerId],
+    queryFn: () => apiRequest<Customer>(`/customers/${encodeURIComponent(customerId ?? '')}`),
+    enabled: Boolean(customerId),
+  });
+  const callsQuery = useQuery({
+    queryKey: ['calls'],
+    queryFn: () => apiRequest<CustomerCall[]>('/calls?limit=100'),
+    enabled: Boolean(customerId),
+  });
+  const followUpsQuery = useQuery({
+    queryKey: ['follow-ups'],
+    queryFn: () => apiRequest<Array<{ id: string; customer: { id: string }; dueAt: string; status: string; note: string | null }>>('/follow-ups'),
+    enabled: Boolean(customerId),
+  });
+  const commitmentsQuery = useQuery({
+    queryKey: ['payment-commitments'],
+    queryFn: () => apiRequest<Array<{ id: string; customer: { id: string }; amount: string; promisedAt: string; status: string }>>('/payment-commitments'),
+    enabled: Boolean(customerId),
+  });
+  const customer = customerQuery.data;
+  const timeline = useMemo(() => {
+    if (!customerId) return [];
+    return [
+      ...(callsQuery.data ?? []).filter((call) => call.customer.id === customerId).map((call) => ({ id: call.id, date: call.initiatedAt ?? call.createdAt, label: `Call · ${formatStatus(call.outcomeType ?? call.outcome ?? call.status)}`, note: call.summary })),
+      ...(followUpsQuery.data ?? []).filter((item) => item.customer.id === customerId).map((item) => ({ id: item.id, date: item.dueAt, label: `Follow-up · ${formatStatus(item.status)}`, note: item.note })),
+      ...(commitmentsQuery.data ?? []).filter((item) => item.customer.id === customerId).map((item) => ({ id: item.id, date: item.promisedAt, label: `Promise · ${formatStatus(item.status)}`, note: formatMoney(item.amount) })),
+    ].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+  }, [customerId, callsQuery.data, followUpsQuery.data, commitmentsQuery.data]);
+  const isRestricted = isViewer();
+
+  return (
+    <Drawer open={Boolean(customerId)} title={customer?.customerName ?? 'Customer details'} onClose={onClose}>
+      {customerQuery.isLoading && <div className="pl-detail-loading"><Skeleton /><Skeleton /><Skeleton /></div>}
+      {customerQuery.error && <div className="pl-inline-error" role="alert">{customerQuery.error.message} <button type="button" onClick={() => void customerQuery.refetch()}>Retry</button></div>}
+      {customer && (
+        <div className="pl-customer-detail">
+          <div className="pl-customer-detail__identity"><span className="pl-call-avatar"><UserPlus size={19} /></span><div><h3>{customer.customerName}</h3><p><PhoneText value={customer.mobileNumber} masked={isRestricted} /> · {customer.email ?? 'No email'}</p></div></div>
+          <div className="pl-customer-detail__actions">
+            <Button type="button" onClick={() => onCall(customer)} disabled={customer.consentStatus !== 'CONSENTED'}>Call now</Button>
+            <Button variant="secondary" type="button" onClick={() => onEdit(customer)}>Edit customer</Button>
+            <Link className="pl-button pl-button--secondary" to={`/operations?customerId=${encodeURIComponent(customer.id)}`}>Schedule follow-up</Link>
+          </div>
+          <Card className="pl-detail-card"><header className="pl-detail-card__header"><div><h2>Balance & consent</h2><p>Customer account details</p></div></header>
+            <dl className="pl-extracted-data">
+              <div><dt>Pending balance</dt><dd><MoneyText value={customer.pendingAmount} /></dd></div>
+              <div><dt>Due date</dt><dd><DateText dateOnly value={customer.dueDate} /></dd></div>
+              <div><dt>Payment status</dt><dd><StatusBadge value={customer.paymentStatus} /></dd></div>
+              <div><dt>Call consent</dt><dd><StatusBadge value={customer.consentStatus ?? 'UNVERIFIED'} /></dd></div>
+              <div><dt>Consent recorded</dt><dd><DateText value={customer.consentRecordedAt} /></dd></div>
+              <div><dt>Consent source</dt><dd>{customer.consentSource ?? 'Not recorded'}</dd></div>
+            </dl>
+            <p className="pl-action-api-note">Consent history is not included in the current API response.</p>
+          </Card>
+          <Card className="pl-detail-card"><header className="pl-detail-card__header"><div><h2>Customer timeline</h2><p>Calls, promises, and follow-ups</p></div></header>
+            {callsQuery.isLoading || followUpsQuery.isLoading || commitmentsQuery.isLoading ? <div className="pl-detail-loading"><Skeleton /><Skeleton /></div> :
+              callsQuery.error || followUpsQuery.error || commitmentsQuery.error ? <div className="pl-inline-error" role="alert">Couldn’t load the full timeline.</div> :
+              timeline.length ? <ol className="pl-customer-timeline">{timeline.map((item) => <li key={item.id}><strong>{item.label}</strong><DateText value={item.date} />{item.note && <p>{item.note}</p>}</li>)}</ol> :
+                <EmptyState title="No activity yet" description="Calls, promises, and follow-ups will appear here." />}
+          </Card>
+          {customer.customerNotes && <Card className="pl-detail-card pl-customer-notes"><h2>Staff notes</h2><p>{customer.customerNotes}</p></Card>}
+        </div>
+      )}
+    </Drawer>
+  );
+}
 
 export default function CustomersPage() {
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
   const [search, setSearch] = useState('');
-  const [showForm, setShowForm] = useState(false);
+  const [page, setPage] = useState(1);
+  const [paymentFilter, setPaymentFilter] = useState('all');
+  const [languageFilter, setLanguageFilter] = useState('all');
+  const [consentFilter, setConsentFilter] = useState('all');
+  const [dueDateFrom, setDueDateFrom] = useState('');
+  const [dueDateTo, setDueDateTo] = useState('');
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [formOpen, setFormOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [campaignOpen, setCampaignOpen] = useState(false);
+  const [detailCustomerId, setDetailCustomerId] = useState<string | null>(null);
   const [editingCustomerId, setEditingCustomerId] = useState<string | null>(null);
-  const [form, setForm] = useState(initialForm);
+  const [form, setForm] = useState<CustomerForm>(initialForm);
   const [formError, setFormError] = useState('');
-  const [importMessage, setImportMessage] = useState('');
-  const [callMessage, setCallMessage] = useState('');
-  const callInProgress = useRef(false);
+  const [message, setMessage] = useState('');
+  const [importContent, setImportContent] = useState('');
+  const [importFileName, setImportFileName] = useState('');
+  const [importMapping, setImportMapping] = useState<CustomerCsvMapping>({});
+  const [importPreview, setImportPreview] = useState<CustomerCsvPreview | null>(null);
+  const [importError, setImportError] = useState('');
+  const [campaignName, setCampaignName] = useState('');
+  const [campaignLanguage, setCampaignLanguage] = useState('Hindi');
+  const [campaignScript, setCampaignScript] = useState('');
+  const restricted = isViewer();
+  const canManage = canViewAIDebug() || !restricted;
 
   const customerQuery = useQuery({
-    queryKey: ['customers', search],
-    queryFn: () => apiRequest<CustomerList>(`/customers?page=1&pageSize=50&search=${encodeURIComponent(search)}`),
+    queryKey: ['customers', search, page],
+    queryFn: () => apiRequest<CustomerList>(`/customers?page=${page}&pageSize=25&search=${encodeURIComponent(search)}`),
+    placeholderData: (previous) => previous,
   });
+  const pageCustomers = customerQuery.data?.items ?? [];
+  const filteredCustomers = useMemo(() => pageCustomers.filter((customer) => {
+    const dueDate = customer.dueDate?.slice(0, 10) ?? '';
+    return (paymentFilter === 'all' || customer.paymentStatus === paymentFilter)
+      && (languageFilter === 'all' || customer.preferredLanguage === languageFilter)
+      && (consentFilter === 'all' || (customer.consentStatus ?? 'UNVERIFIED') === consentFilter)
+      && (!dueDateFrom || (dueDate && dueDate >= dueDateFrom))
+      && (!dueDateTo || (dueDate && dueDate <= dueDateTo));
+  }), [pageCustomers, paymentFilter, languageFilter, consentFilter, dueDateFrom, dueDateTo]);
 
   const saveCustomer = useMutation({
-    mutationFn: ({ customerId, customer }: { customerId: string | null; customer: CustomerPayload }) =>
-      apiRequest<Customer>(customerId ? `/customers/${customerId}` : '/customers', {
-        method: customerId ? 'PUT' : 'POST',
-        body: JSON.stringify(customer),
+    mutationFn: ({ id, payload }: { id: string | null; payload: CustomerPayload }) =>
+      apiRequest<Customer>(id ? `/customers/${encodeURIComponent(id)}` : '/customers', {
+        method: id ? 'PUT' : 'POST',
+        body: JSON.stringify(payload),
       }),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ['customers'] });
       await queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] });
-      setForm(initialForm);
+      setFormOpen(false);
       setEditingCustomerId(null);
-      setShowForm(false);
+      setForm(initialForm);
+      setMessage('Customer saved.');
     },
   });
-
   const importCustomers = useMutation({
-    mutationFn: (customers: CustomerImportRow[]) =>
-      apiRequest<{ imported: number }>('/customers/import', {
-        method: 'POST',
-        body: JSON.stringify({ customers }),
-      }),
+    mutationFn: (customers: CustomerImportRow[]) => apiRequest<{ imported: number }>('/customers/import', {
+      method: 'POST',
+      body: JSON.stringify({ customers }),
+    }),
     onSuccess: async (result) => {
       await queryClient.invalidateQueries({ queryKey: ['customers'] });
       await queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] });
-      setImportMessage(`Imported ${result.imported} customer${result.imported === 1 ? '' : 's'}.`);
+      setMessage(`Imported ${result.imported} customer${result.imported === 1 ? '' : 's'}.`);
+      setImportOpen(false);
+      setImportContent('');
+      setImportPreview(null);
     },
   });
-
-  const archiveCustomer = useMutation({
-    mutationFn: (id: string) => apiRequest<{ archived: boolean }>(`/customers/${id}`, { method: 'DELETE' }),
+  const archiveCustomers = useMutation({
+    mutationFn: async (ids: string[]) => {
+      for (const id of ids) {
+        await apiRequest<{ archived: boolean }>(`/customers/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      }
+    },
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ['customers'] });
-      await queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] });
+      setSelectedIds([]);
+      setMessage('Selected customers archived.');
     },
   });
-
-  const callCustomer = useMutation({
-    mutationFn: async (customer: Customer) => {
+  const startQuickCall = useMutation({
+    mutationFn: async (customers: Customer[]) => {
+      const language = customers[0]?.preferredLanguage || 'Hindi';
+      if (customers.some((customer) => (customer.preferredLanguage || 'Hindi') !== language)) {
+        throw new Error('Select customers who share a language to call them together.');
+      }
       const draft = await apiRequest<{ id: string; recipientCount: number }>('/campaigns', {
         method: 'POST',
         body: JSON.stringify({
-          name: `Direct call - ${customer.customerName}`.slice(0, 100),
+          name: `Direct call - ${customers.length} customers`.slice(0, 100),
           script: 'Politely discuss the customer’s pending payment, understand their situation, and capture any commitment or callback request. Be respectful and do not make promises that require staff approval.',
-          language: customer.preferredLanguage || 'Hindi',
-          customerIds: [customer.id],
+          language,
+          customerIds: customers.map((customer) => customer.id),
         }),
       });
-      if (draft.recipientCount !== 1) {
-        throw new Error('The call was not started because the campaign did not contain exactly one customer.');
-      }
-      return apiRequest<{ queuedCalls: number }>(`/campaigns/${draft.id}/start`, { method: 'POST' });
+      if (draft.recipientCount !== customers.length) throw new Error('The selected customers were not all added to the call.');
+      return apiRequest<{ queuedCalls: number }>(`/campaigns/${encodeURIComponent(draft.id)}/start`, { method: 'POST' });
     },
     onSuccess: async (result) => {
-      await queryClient.invalidateQueries({ queryKey: ['calls'] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['calls'] }),
+        queryClient.invalidateQueries({ queryKey: ['campaigns'] }),
+        queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] }),
+      ]);
+      setSelectedIds([]);
+      setMessage(`${result.queuedCalls} quick call${result.queuedCalls === 1 ? '' : 's'} queued.`);
+    },
+  });
+  const createCampaign = useMutation({
+    mutationFn: () => apiRequest<{ id: string }>('/campaigns', {
+      method: 'POST',
+      body: JSON.stringify({ name: campaignName, script: campaignScript, language: campaignLanguage, customerIds: selectedIds }),
+    }),
+    onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ['campaigns'] });
-      await queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] });
-      setCallMessage(`${result.queuedCalls} call queued. Check call history for status.`);
+      setCampaignOpen(false);
+      setSelectedIds([]);
+      navigate('/campaigns');
     },
   });
 
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setFormError('');
-    try {
-      await saveCustomer.mutateAsync({
-        customerId: editingCustomerId,
-        customer: {
-          ...form,
-          customerName: form.customerName.trim(),
-          mobileNumber: form.mobileNumber.trim(),
-          email: form.email.trim() || null,
-          preferredLanguage: form.preferredLanguage || null,
-          contractNumber: form.contractNumber.trim() || null,
-          contractAmount: form.contractAmount ? Number(form.contractAmount) : null,
-          purchaseDescription: form.purchaseDescription.trim() || null,
-          pendingAmount: form.pendingAmount ? Number(form.pendingAmount) : null,
-          dueDate: form.dueDate || null,
-          customerNotes: form.customerNotes.trim() || null,
-          consentSource: form.consentSource.trim() || null,
-        },
-      });
-    } catch (caught) {
-      setFormError(caught instanceof Error ? caught.message : 'Unable to save customer');
-    }
+  function updateForm<K extends keyof CustomerForm>(field: K, value: CustomerForm[K]) {
+    setForm((current) => ({ ...current, [field]: value }));
   }
 
   function editCustomer(customer: Customer) {
@@ -215,218 +410,219 @@ export default function CustomersPage() {
       customerNotes: customer.customerNotes ?? '',
     });
     setFormError('');
-    setShowForm(true);
+    setDetailCustomerId(null);
+    setFormOpen(true);
   }
 
-  function updatePaymentStatus(value: string) {
-    const paymentStatus = paymentStatuses.find((status) => status === value);
-    if (paymentStatus) setForm((current) => ({ ...current, paymentStatus }));
-  }
-
-  function toggleCustomerForm() {
-    if (showForm) {
-      setShowForm(false);
-      setEditingCustomerId(null);
-      setForm(initialForm);
-      setFormError('');
-      return;
-    }
-
-    setEditingCustomerId(null);
-    setForm(initialForm);
+  async function submitCustomer(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
     setFormError('');
-    setShowForm(true);
+    try {
+      await saveCustomer.mutateAsync({ id: editingCustomerId, payload: customerPayload(form) });
+    } catch (caught) {
+      setFormError(caught instanceof Error ? caught.message : 'Unable to save customer');
+    }
   }
 
-  async function importCsv(file: File | undefined) {
-    setImportMessage('');
+  async function chooseImportFile(file: File | undefined) {
+    setImportError('');
+    setImportPreview(null);
     if (!file) return;
     try {
-      const customers = parseCustomerCsv(await file.text());
-      const result = await importCustomers.mutateAsync(customers);
-      setImportMessage(`Imported ${result.imported} customer${result.imported === 1 ? '' : 's'}.`);
+      const content = await file.text();
+      const headers = readCustomerCsvHeaders(content);
+      setImportContent(content);
+      setImportFileName(file.name);
+      setImportMapping(inferMapping(headers));
     } catch (caught) {
-      setImportMessage(caught instanceof Error ? caught.message : 'Unable to import customers');
+      setImportError(caught instanceof Error ? caught.message : 'Unable to read the CSV file');
     }
   }
 
-  async function archive(id: string) {
-    if (!window.confirm('Archive this customer?')) return;
+  function previewImport() {
+    setImportError('');
     try {
-      await archiveCustomer.mutateAsync(id);
+      setImportPreview(previewCustomerCsv(importContent, importMapping));
     } catch (caught) {
-      setFormError(caught instanceof Error ? caught.message : 'Unable to archive customer');
+      setImportError(caught instanceof Error ? caught.message : 'Unable to preview this CSV');
     }
   }
 
-  async function callNow(customer: Customer) {
-    if (callInProgress.current) return;
-    if (customer.consentStatus !== 'CONSENTED') {
-      setCallMessage('Record verified call consent before calling this customer.');
+  async function confirmImport() {
+    if (!importPreview || importPreview.customers.length === 0) return;
+    try {
+      await importCustomers.mutateAsync(importPreview.customers);
+    } catch (caught) {
+      setImportError(caught instanceof Error ? caught.message : 'Unable to import customers');
+    }
+  }
+
+  async function callCustomer(customer: Customer) {
+    if (customer.consentStatus !== 'CONSENTED' || customer.optedOutAt) {
+      setMessage('Verified call consent is required before calling this customer.');
       return;
     }
     if (!window.confirm(`Start an AI call to ${customer.customerName} at ${customer.mobileNumber}?`)) return;
-    callInProgress.current = true;
-    setCallMessage('');
     try {
-      await callCustomer.mutateAsync(customer);
+      await startQuickCall.mutateAsync([customer]);
     } catch (caught) {
-      setCallMessage(caught instanceof Error ? caught.message : 'Unable to start customer call');
-    } finally {
-      callInProgress.current = false;
+      setMessage(caught instanceof Error ? caught.message : 'Unable to start the call');
     }
   }
 
-  const customers = customerQuery.data?.items ?? [];
+  async function archiveSelected() {
+    if (!window.confirm(`Archive ${selectedIds.length} selected customer${selectedIds.length === 1 ? '' : 's'}?`)) return;
+    try {
+      await archiveCustomers.mutateAsync(selectedIds);
+    } catch (caught) {
+      setMessage(caught instanceof Error ? caught.message : 'Unable to archive the selected customers');
+    }
+  }
+
+  const selectedCustomers = pageCustomers.filter((customer) => selectedIds.includes(customer.id));
+  const allPageSelected = pageCustomers.length > 0 && pageCustomers.every((customer) => selectedIds.includes(customer.id));
+  const totalPages = Math.max(1, Math.ceil((customerQuery.data?.total ?? 0) / (customerQuery.data?.pageSize ?? 25)));
+  const previewHeaders = importPreview?.headers ?? [];
+  const previewRows = importPreview?.rows ?? [];
 
   return (
     <InternalLayout
       active="customers"
-      eyebrow="People"
+      eyebrow="Manage"
       title="Customers"
-      actions={
-        <>
-            <label className="cursor-pointer rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">
-              {importCustomers.isPending ? 'Importing...' : 'Import CSV'}
-              <input
-                className="sr-only"
-                type="file"
-                accept=".csv,text/csv"
-                disabled={importCustomers.isPending}
-                onChange={(event) => {
-                  void importCsv(event.target.files?.[0]);
-                  event.target.value = '';
-                }}
-              />
-            </label>
-            <button
-              className="internal-primary-button"
-              onClick={toggleCustomerForm}
-              type="button"
-            >
-              {showForm ? 'Cancel' : '+ New customer'}
-            </button>
-        </>
-      }
+      description="Keep balances, consent, and next steps together."
+      actions={<>
+        <Button variant="secondary" type="button" onClick={() => { setImportOpen(true); setImportError(''); }}><FileUp size={15} /> Import CSV</Button>
+        {canManage && <Button type="button" onClick={() => { setEditingCustomerId(null); setForm(initialForm); setFormOpen(true); }}><UserPlus size={15} /> Add customer</Button>}
+      </>}
     >
-        <div className="mt-8 grid gap-4 sm:grid-cols-3">
-          <StatCard label="Total customers" value={customerQuery.data?.total ?? customers.length} />
-          <StatCard label="Consent verified" value={customers.filter((customer) => customer.consentStatus === 'CONSENTED').length} />
-          <StatCard label="Opted out" value={customers.filter((customer) => customer.consentStatus === 'OPTED_OUT').length} />
-        </div>
-        <p className="mt-2 text-xs text-slate-500">CSV columns: customerName, mobileNumber; optional: email, preferredLanguage, contractNumber, purchaseDescription, pendingAmount, dueDate, consentStatus. Call consent defaults to consent verified for new customers.</p>
-        {importMessage && <p role="status" className={`mt-3 text-sm ${importCustomers.error ? 'text-red-700' : 'text-emerald-700'}`}>{importMessage}</p>}
-        {callMessage && <p role="status" className={`mt-3 text-sm ${callCustomer.error ? 'text-red-700' : 'text-emerald-700'}`}>{callMessage}</p>}
+      {message && <div className={`pl-toast-message${message.includes('Unable') || message.includes('required') ? ' pl-toast-message--error' : ''}`} role="status">{message}<button type="button" onClick={() => setMessage('')} aria-label="Dismiss message"><X size={14} /></button></div>}
+      <div className="pl-kpi-strip pl-customer-kpis">
+        <StatCard label="Customers" value={customerQuery.data?.total ?? <Skeleton className="pl-stat-skeleton" />} />
+        <StatCard label="Verified consent" value={pageCustomers.filter((customer) => customer.consentStatus === 'CONSENTED').length} caption="On this page" />
+        <StatCard label="Opted out" value={pageCustomers.filter((customer) => customer.consentStatus === 'OPTED_OUT').length} caption="On this page" tone="warning" />
+      </div>
 
-        {showForm && (
-          <form onSubmit={submit} className="mt-6 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-            <h2 className="font-semibold text-slate-900">{editingCustomerId ? 'Edit customer' : 'New customer'}</h2>
-            <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-              <label className="text-sm font-medium text-slate-700">Name <span className="text-red-600">*</span>
-                <input className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" maxLength={200} required value={form.customerName} onChange={(event) => setForm({ ...form, customerName: event.target.value })} />
-              </label>
-              <label className="text-sm font-medium text-slate-700">Mobile number <span className="text-red-600">*</span>
-                <input className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" type="tel" maxLength={32} required value={form.mobileNumber} onChange={(event) => setForm({ ...form, mobileNumber: event.target.value })} />
-              </label>
-              <label className="text-sm font-medium text-slate-700">Email
-                <input className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" type="email" maxLength={254} value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} />
-              </label>
-              <label className="text-sm font-medium text-slate-700">Preferred language
-                <select className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2" value={form.preferredLanguage} onChange={(event) => setForm({ ...form, preferredLanguage: event.target.value })}>
-                  {['Hindi', 'Marathi', 'English', 'Gujarati', 'Tamil', 'Telugu', 'Kannada', 'Bengali'].map((language) => <option key={language}>{language}</option>)}
-                </select>
-              </label>
-              {form.consentStatus === 'CONSENTED' && (
-                <label className="text-sm font-medium text-slate-700">Consent source <span className="text-red-600">*</span>
-                  <input className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" maxLength={200} required value={form.consentSource} onChange={(event) => setForm({ ...form, consentSource: event.target.value })} placeholder="e.g. signed form, website opt-in" />
-                </label>
-              )}
-              <label className="text-sm font-medium text-slate-700">Contract number
-                <input className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" maxLength={100} value={form.contractNumber} onChange={(event) => setForm({ ...form, contractNumber: event.target.value })} />
-              </label>
-              <label className="text-sm font-medium text-slate-700">Contract amount (INR)
-                <input className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" type="number" min="0" step="0.01" value={form.contractAmount} onChange={(event) => setForm({ ...form, contractAmount: event.target.value })} />
-              </label>
-              <label className="text-sm font-medium text-slate-700">What the customer bought
-                <textarea className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" maxLength={2000} rows={2} value={form.purchaseDescription} onChange={(event) => setForm({ ...form, purchaseDescription: event.target.value })} placeholder="e.g. 2 Ayurveda medicine packages" />
-              </label>
-              <label className="text-sm font-medium text-slate-700">Pending amount (INR)
-                <input className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" type="number" min="0" step="0.01" value={form.pendingAmount} onChange={(event) => setForm({ ...form, pendingAmount: event.target.value })} />
-              </label>
-              <label className="text-sm font-medium text-slate-700">Payment status
-                <select className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2" value={form.paymentStatus} onChange={(event) => updatePaymentStatus(event.target.value)}>
-                  {paymentStatuses.map((status) => <option key={status} value={status}>{status.replaceAll('_', ' ')}</option>)}
-                </select>
-              </label>
-              <label className="text-sm font-medium text-slate-700">Due date
-                <input className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" type="date" value={form.dueDate} onChange={(event) => setForm({ ...form, dueDate: event.target.value })} />
-              </label>
-              <label className="text-sm font-medium text-slate-700">Calling consent
-                <select className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2" value={form.consentStatus} onChange={(event) => setForm({ ...form, consentStatus: event.target.value })}>
-                  <option value="UNVERIFIED">Not verified</option>
-                  <option value="CONSENTED">Consent verified</option>
-                  <option value="OPTED_OUT">Opted out</option>
-                </select>
-              </label>
-              <label className="text-sm font-medium text-slate-700">Customer notes
-                <textarea className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" maxLength={2000} rows={2} value={form.customerNotes} onChange={(event) => setForm({ ...form, customerNotes: event.target.value })} />
-              </label>
-            </div>
-            {formError && <p role="alert" className="mt-4 text-sm text-red-700">{formError}</p>}
-            <button className="internal-primary-button mt-4 disabled:opacity-60" type="submit" disabled={saveCustomer.isPending}>
-              {saveCustomer.isPending ? 'Saving...' : editingCustomerId ? 'Save changes' : 'Save customer'}
-            </button>
-          </form>
-        )}
-
-        <div className="mt-6 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-          <label className="block max-w-md text-sm font-medium text-slate-700">Search customers
-            <input className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" placeholder="Name, mobile, or email" value={search} onChange={(event) => setSearch(event.target.value)} />
-          </label>
-          {customerQuery.isLoading && <p className="mt-6 text-sm text-slate-500">Loading customers...</p>}
-          {customerQuery.error && <p role="alert" className="mt-6 text-sm text-red-700">{customerQuery.error.message}</p>}
-          {archiveCustomer.error && <p role="alert" className="mt-4 text-sm text-red-700">{archiveCustomer.error.message}</p>}
-          {!customerQuery.isLoading && !customerQuery.error && customers.length === 0 && (
-            <p className="mt-6 text-sm text-slate-500">No customers found. Add a customer to get started.</p>
-          )}
-          {customers.length > 0 && (
-            <div className="mt-5 overflow-x-auto">
-              <table className="w-full min-w-[760px] text-left text-sm">
-                <thead className="border-b border-slate-200 text-xs uppercase text-slate-500">
-                  <tr><th className="px-3 py-3">Customer</th><th className="px-3 py-3">Mobile</th><th className="px-3 py-3">Pending (INR)</th><th className="px-3 py-3">Status</th><th className="px-3 py-3">Call consent</th><th className="px-3 py-3">Due date</th><th className="px-3 py-3">Action</th></tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {customers.map((customer) => (
-                    <tr key={customer.id}>
-                      <td className="px-3 py-3"><p className="font-medium text-slate-900">{customer.customerName}</p><p className="text-xs text-slate-500">{customer.email ?? 'No email'}</p></td>
-                      <td className="px-3 py-3">{customer.mobileNumber}</td>
-                      <td className="px-3 py-3">{customer.pendingAmount ?? '—'}</td>
-                      <td className="px-3 py-3"><StatusPill tone={statusTone(customer.paymentStatus)}>{customer.paymentStatus.replaceAll('_', ' ')}</StatusPill></td>
-                      <td className="px-3 py-3"><StatusPill tone={statusTone(customer.consentStatus ?? 'UNVERIFIED')}>{customer.consentStatus ?? 'UNVERIFIED'}</StatusPill></td>
-                      <td className="px-3 py-3">{customer.dueDate ? new Date(customer.dueDate).toLocaleDateString() : '—'}</td>
-                      <td className="px-3 py-3">
-                        <div className="flex items-center gap-3">
-                          <button
-                            className="font-medium text-emerald-700 hover:underline disabled:cursor-not-allowed disabled:text-slate-400"
-                            type="button"
-                            onClick={() => void callNow(customer)}
-                            disabled={callCustomer.isPending || customer.consentStatus !== 'CONSENTED'}
-                            title={customer.consentStatus === 'CONSENTED' ? 'Start an AI call now' : 'Verified call consent is required'}
-                          >
-                            {callCustomer.isPending ? 'Calling...' : 'Call now'}
-                          </button>
-                          <button className="font-medium text-brand-700 hover:underline" type="button" onClick={() => editCustomer(customer)}>Edit</button>
-                          <button className="font-medium text-red-700 hover:underline" type="button" onClick={() => void archive(customer.id)}>Archive</button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              <p className="mt-3 text-xs text-slate-500">{customerQuery.data?.total ?? customers.length} customers</p>
-            </div>
-          )}
+      <div className="pl-customer-toolbar">
+        <label className="pl-search-field"><Search size={15} /><Input aria-label="Search customers" placeholder="Search name, mobile, or email" value={search} onChange={(event) => { setPage(1); setSearch(event.target.value); }} /></label>
+        <Select aria-label="Filter payment status" value={paymentFilter} onChange={(event) => setPaymentFilter(event.target.value)}>
+          <option value="all">All payment statuses</option>{paymentStatuses.map((status) => <option key={status} value={status}>{formatStatus(status)}</option>)}
+        </Select>
+        <Select aria-label="Filter language" value={languageFilter} onChange={(event) => setLanguageFilter(event.target.value)}>
+          <option value="all">All languages</option>{['Hindi', 'Marathi', 'English', 'Gujarati', 'Tamil', 'Telugu', 'Kannada', 'Bengali'].map((language) => <option key={language}>{language}</option>)}
+        </Select>
+        <Select aria-label="Filter consent" value={consentFilter} onChange={(event) => setConsentFilter(event.target.value)}>
+          <option value="all">All consent</option><option value="CONSENTED">Verified</option><option value="UNVERIFIED">Not verified</option><option value="OPTED_OUT">Opted out</option>
+        </Select>
+        <Input type="date" aria-label="Due date from" value={dueDateFrom} onChange={(event) => setDueDateFrom(event.target.value)} />
+        <Input type="date" aria-label="Due date to" value={dueDateTo} onChange={(event) => setDueDateTo(event.target.value)} />
+      </div>
+      {selectedIds.length > 0 && canManage && (
+        <div className="pl-bulk-toolbar">
+          <strong>{selectedIds.length} selected</strong>
+          <Button variant="secondary" type="button" onClick={() => {
+            setCampaignName(`Payment follow-up · ${selectedIds.length} customers`);
+            setCampaignLanguage(selectedCustomers[0]?.preferredLanguage || 'Hindi');
+            setCampaignOpen(true);
+          }}>Create campaign</Button>
+          <Button variant="secondary" type="button" disabled={startQuickCall.isPending || selectedCustomers.length !== selectedIds.length || selectedCustomers.some((customer) => customer.consentStatus !== 'CONSENTED' || Boolean(customer.optedOutAt))} title="All selected customers must have recorded consent and share a language." onClick={() => {
+            if (window.confirm(`Call ${selectedCustomers.length} selected customers now?`)) void startQuickCall.mutateAsync(selectedCustomers).catch((caught: unknown) => setMessage(caught instanceof Error ? caught.message : 'Unable to start calls'));
+          }}>Call now</Button>
+          <Button variant="danger" type="button" disabled={archiveCustomers.isPending} onClick={() => void archiveSelected()}>Archive</Button>
         </div>
+      )}
+
+      {customerQuery.isLoading && <div className="pl-list-skeleton" aria-label="Loading customers">{[1, 2, 3, 4].map((item) => <Skeleton key={item} />)}</div>}
+      {customerQuery.error && <div className="pl-error-banner" role="alert"><span>{customerQuery.error.message}</span><button type="button" onClick={() => void customerQuery.refetch()}>Try again</button></div>}
+      {customerQuery.data && filteredCustomers.length === 0 && (
+        <EmptyState title={customerQuery.data.total === 0 ? 'No customers yet' : 'No customers match these filters'} description={customerQuery.data.total === 0 ? 'Add your first customer or import a CSV to get started.' : 'Change a filter or search term to find a customer.'} action={customerQuery.data.total === 0 && canManage ? <Button type="button" onClick={() => setFormOpen(true)}>Add customer</Button> : undefined} />
+      )}
+      {filteredCustomers.length > 0 && (
+        <div className="pl-customer-table-wrap">
+          <div className="pl-customer-table-scroll"><table className="pl-customer-table">
+            <thead><tr>
+              <th><input type="checkbox" aria-label="Select all customers on this page" checked={allPageSelected} onChange={(event) => setSelectedIds((current) => event.target.checked ? Array.from(new Set([...current, ...pageCustomers.map((customer) => customer.id)])) : current.filter((id) => !pageCustomers.some((customer) => customer.id === id)))} /></th>
+              <th>Customer</th><th>Balance</th><th>Status</th><th>Consent</th><th>Due date</th><th>Language</th><th>Actions</th>
+            </tr></thead>
+            <tbody>{filteredCustomers.map((customer) => (
+              <tr key={customer.id}>
+                <td><input type="checkbox" aria-label={`Select ${customer.customerName}`} checked={selectedIds.includes(customer.id)} onChange={(event) => setSelectedIds((current) => event.target.checked ? [...current, customer.id] : current.filter((id) => id !== customer.id))} /></td>
+                <td><button className="pl-customer-name" type="button" onClick={() => setDetailCustomerId(customer.id)}><strong>{customer.customerName}</strong><small><PhoneText value={customer.mobileNumber} masked={restricted} />{customer.email ? ` · ${customer.email}` : ''}</small></button></td>
+                <td><MoneyText value={customer.pendingAmount} /></td>
+                <td><StatusBadge value={customer.paymentStatus} /></td>
+                <td><StatusBadge value={customer.consentStatus ?? 'UNVERIFIED'} /></td>
+                <td><DateText dateOnly value={customer.dueDate} /></td>
+                <td>{customer.preferredLanguage ?? '—'}</td>
+                <td><div className="pl-row-actions">
+                  {canManage && <button type="button" onClick={() => void callCustomer(customer)} disabled={startQuickCall.isPending || customer.consentStatus !== 'CONSENTED' || Boolean(customer.optedOutAt)} aria-label={`Call ${customer.customerName}`} title={customer.consentStatus === 'CONSENTED' ? 'Call now' : 'Verified consent is required'}>Call</button>}
+                  {canManage && <button type="button" onClick={() => editCustomer(customer)} aria-label={`Edit ${customer.customerName}`}>Edit</button>}
+                </div></td>
+              </tr>
+            ))}</tbody>
+          </table></div>
+          <footer className="pl-customer-pagination">
+            <span>{(customerQuery.data?.total ?? 0).toLocaleString('en-IN')} customers · Page filters apply to these results</span>
+            <div><button type="button" disabled={page <= 1} onClick={() => setPage((current) => Math.max(1, current - 1))} aria-label="Previous customer page"><ArrowLeft size={15} /></button><span>{page} of {totalPages}</span><button type="button" disabled={page >= totalPages} onClick={() => setPage((current) => Math.min(totalPages, current + 1))} aria-label="Next customer page"><ArrowRight size={15} /></button></div>
+          </footer>
+        </div>
+      )}
+
+      <Dialog open={formOpen} title={editingCustomerId ? 'Edit customer' : 'Add customer'} onClose={() => setFormOpen(false)}>
+        <form className="pl-dialog-form" onSubmit={(event) => void submitCustomer(event)}>
+          <CustomerFormFields form={form} update={updateForm} />
+          {formError && <p role="alert" className="pl-form-error">{formError}</p>}
+          <footer><Button variant="secondary" type="button" onClick={() => setFormOpen(false)}>Cancel</Button><Button type="submit" disabled={saveCustomer.isPending}>{saveCustomer.isPending ? 'Saving…' : editingCustomerId ? 'Save changes' : 'Create customer'}</Button></footer>
+        </form>
+      </Dialog>
+
+      <Dialog open={importOpen} title="Import customers" onClose={() => setImportOpen(false)}>
+        <div className="pl-import-wizard">
+          {!importContent && (
+            <label className="pl-import-upload"><FileUp size={22} /><strong>Choose a CSV file</strong><span>Up to 500 customers. Call consent defaults to unverified.</span><input type="file" accept=".csv,text/csv" onChange={(event) => void chooseImportFile(event.target.files?.[0])} /></label>
+          )}
+          {importContent && <>
+            <div className="pl-import-file"><FileUp size={15} /><strong>{importFileName}</strong><button type="button" onClick={() => { setImportContent(''); setImportPreview(null); }}>Replace file</button></div>
+            <p className="pl-import-step">Map your CSV columns to customer fields</p>
+            <div className="pl-import-mapping">{importFields.map(({ field, label, required }) => (
+              <label key={field}>{label}{required && <span aria-hidden="true"> *</span>}
+                <Select aria-label={`Map ${label}`} value={importMapping[field] ?? ''} onChange={(event) => setImportMapping((current) => ({ ...current, [field]: event.target.value || undefined }))}>
+                  <option value="">Skip column</option>{previewHeaders.map((header, index) => <option key={`${header}-${index}`} value={header}>{header || `Column ${index + 1}`}</option>)}
+                </Select>
+              </label>
+            ))}</div>
+            {importPreview && <div className="pl-import-preview">
+              <div className="pl-import-preview__summary"><strong>{importPreview.customers.length} rows ready</strong><span>{importPreview.rows.filter((row) => row.error).length} rows need attention and will be skipped.</span></div>
+              <div className="pl-import-preview__table"><table><thead><tr><th>Row</th><th>Customer name</th><th>Mobile</th><th>Pending amount</th><th>Validation</th></tr></thead><tbody>
+                {previewRows.slice(0, 25).map((row) => <tr key={row.rowNumber} className={row.error ? 'has-error' : ''}><td>{row.rowNumber}</td><td>{row.values[previewHeaders.indexOf(importMapping.customerName ?? '')] ?? ''}</td><td>{row.values[previewHeaders.indexOf(importMapping.mobileNumber ?? '')] ?? ''}</td><td>{row.values[previewHeaders.indexOf(importMapping.pendingAmount ?? '')] ?? ''}</td><td>{row.error ?? 'Ready'}</td></tr>)}
+              </tbody></table></div>
+            </div>}
+          </>}
+          {importError && <p className="pl-form-error" role="alert">{importError}</p>}
+          {importCustomers.error && <p className="pl-form-error" role="alert">{importCustomers.error.message}</p>}
+          <footer>
+            <Button variant="secondary" type="button" onClick={() => setImportOpen(false)}>Cancel</Button>
+            {importContent && !importPreview && <Button type="button" onClick={previewImport}>Preview rows</Button>}
+            {importPreview && <Button type="button" disabled={!importPreview.customers.length || importCustomers.isPending} onClick={() => void confirmImport()}>{importCustomers.isPending ? 'Importing…' : `Import ${importPreview.customers.length} valid rows`}</Button>}
+          </footer>
+        </div>
+      </Dialog>
+
+      <Dialog open={campaignOpen} title="Create campaign from selected customers" onClose={() => setCampaignOpen(false)}>
+        <form className="pl-dialog-form" onSubmit={(event) => { event.preventDefault(); void createCampaign.mutateAsync().catch((caught: unknown) => setMessage(caught instanceof Error ? caught.message : 'Unable to create campaign')); }}>
+          <p className="pl-muted-text">{selectedIds.length} selected customers will be added to a draft campaign. No calls start until you launch it.</p>
+          <label>Campaign name<Input required maxLength={100} value={campaignName} onChange={(event) => setCampaignName(event.target.value)} /></label>
+          <label>Language<Select value={campaignLanguage} onChange={(event) => setCampaignLanguage(event.target.value)}>{['Hindi', 'Marathi', 'English', 'Gujarati', 'Tamil', 'Telugu', 'Kannada', 'Bengali'].map((language) => <option key={language}>{language}</option>)}</Select></label>
+          <label>Call purpose<Input required maxLength={2500} value={campaignScript} onChange={(event) => setCampaignScript(event.target.value)} placeholder="Describe the approved purpose of the call." /></label>
+          <footer><Button variant="secondary" type="button" onClick={() => setCampaignOpen(false)}>Cancel</Button><Button type="submit" disabled={createCampaign.isPending || selectedIds.length === 0}>Create draft</Button></footer>
+        </form>
+      </Dialog>
+
+      <CustomerDetailDrawer
+        customerId={detailCustomerId}
+        onClose={() => setDetailCustomerId(null)}
+        onEdit={editCustomer}
+        onCall={(customer) => void callCustomer(customer)}
+      />
     </InternalLayout>
   );
 }

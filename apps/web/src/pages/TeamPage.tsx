@@ -1,8 +1,10 @@
 import { FormEvent, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { MailPlus, Users } from 'lucide-react';
 import { apiRequest } from '../lib/api';
+import { getCurrentRole } from '../lib/user-role';
 import InternalLayout from '../components/InternalLayout';
-import { StatusPill, statusTone } from '../components/InternalUi';
+import { Button, Card, Dialog, EmptyState, Input, PhoneText, Skeleton, StatusBadge } from '../components/InternalUi';
 
 interface TeamMember {
   id: string;
@@ -21,14 +23,20 @@ interface Invitation {
   inviteUrl: string;
 }
 
+function indiaDate(value: string) {
+  return new Intl.DateTimeFormat('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' }).format(new Date(value));
+}
+
 export default function TeamPage() {
   const queryClient = useQueryClient();
+  const [inviteOpen, setInviteOpen] = useState(false);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [mobileNumber, setMobileNumber] = useState('');
   const [role, setRole] = useState('Business Agent');
   const [invitation, setInvitation] = useState<Invitation | null>(null);
   const [message, setMessage] = useState('');
+  const isOwner = getCurrentRole() === 'business owner';
 
   const membersQuery = useQuery({
     queryKey: ['team'],
@@ -37,22 +45,19 @@ export default function TeamPage() {
   const createInvitation = useMutation({
     mutationFn: () => apiRequest<Invitation>('/team/invitations', {
       method: 'POST',
-      body: JSON.stringify({ name, email, mobileNumber: mobileNumber || undefined, role }),
+      body: JSON.stringify({ name: name.trim(), email: email.trim(), mobileNumber: mobileNumber.trim() || undefined, role }),
     }),
     onSuccess: async (result) => {
       await queryClient.invalidateQueries({ queryKey: ['team'] });
       setInvitation(result);
-      setEmail('');
-      setName('');
-      setMobileNumber('');
       setMessage('Invitation link created. Share it securely; it expires in 24 hours.');
     },
   });
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setInvitation(null);
     setMessage('');
+    setInvitation(null);
     try {
       await createInvitation.mutateAsync();
     } catch (caught) {
@@ -71,53 +76,42 @@ export default function TeamPage() {
   }
 
   return (
-    <InternalLayout active="team" eyebrow="Workspace" title="Team">
-        {message && <p role="status" className={`mt-4 text-sm ${invitation ? 'text-emerald-700' : 'text-red-700'}`}>{message}</p>}
-        <form onSubmit={submit} className="mt-6 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-          <h2 className="font-semibold text-slate-900">Invite a teammate</h2>
-          <p className="mt-1 text-sm text-slate-500">Email delivery is not configured; create a one-time link and share it through a trusted channel.</p>
-          <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <label className="text-sm font-medium text-slate-700">Name
-              <input className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" maxLength={100} required value={name} onChange={(event) => setName(event.target.value)} />
-            </label>
-            <label className="text-sm font-medium text-slate-700">Email
-              <input className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" type="email" maxLength={254} required value={email} onChange={(event) => setEmail(event.target.value)} />
-            </label>
-            <label className="text-sm font-medium text-slate-700">Mobile number
-              <input className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" type="tel" maxLength={32} value={mobileNumber} onChange={(event) => setMobileNumber(event.target.value)} />
-            </label>
-            <label className="text-sm font-medium text-slate-700">Role
-              <select className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2" value={role} onChange={(event) => setRole(event.target.value)}>
-                <option>Business Agent</option><option>Business Manager</option>
-              </select>
-            </label>
-          </div>
-          {invitation && (
-            <div className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50 p-3">
-              <label className="block text-xs font-medium text-emerald-900">One-time invitation link · expires {new Date(invitation.expiresAt).toLocaleString()}
-                <input className="mt-1 w-full rounded border border-emerald-300 bg-white px-2 py-2 text-xs text-slate-700" readOnly value={invitation.inviteUrl} />
-              </label>
-              <button className="mt-2 text-sm font-semibold text-emerald-800 hover:underline" type="button" onClick={() => void copyInvitation()}>Copy link</button>
-            </div>
-          )}
-          <button className="internal-primary-button mt-4 disabled:opacity-60" type="submit" disabled={createInvitation.isPending}>
-            {createInvitation.isPending ? 'Creating...' : 'Create invitation'}
-          </button>
+    <InternalLayout active="team" eyebrow="Workspace" title="Team" description="Manage workspace access and share secure invitations.">
+      {isOwner && <div className="pl-team-actions"><p>Invite only the roles currently supported by this workspace: Business Manager and Business Agent.</p><Button type="button" onClick={() => { setInviteOpen(true); setMessage(''); }}><MailPlus size={15} /> Invite teammate</Button></div>}
+      {message && !inviteOpen && <div className={`pl-toast-message${message.startsWith('Copy is') ? '' : ''}`} role="status">{message}<button type="button" aria-label="Dismiss message" onClick={() => setMessage('')}>×</button></div>}
+      <Card className="pl-team-card">
+        <header className="pl-detail-card__header"><span className="pl-settings-icon"><Users size={17} /></span><div><h2>Workspace accounts</h2><p>{membersQuery.data?.length ?? 0} team members</p></div></header>
+        {membersQuery.isLoading && <div className="pl-list-skeleton" aria-label="Loading team members">{[1, 2, 3].map((row) => <Skeleton key={row} />)}</div>}
+        {membersQuery.error && <div className="pl-error-banner" role="alert"><span>{membersQuery.error.message}</span><button type="button" onClick={() => void membersQuery.refetch()}>Try again</button></div>}
+        {membersQuery.data?.length === 0 && <EmptyState title="No team members found" description="Once teammates accept invitations, they will appear here." />}
+        {membersQuery.data && membersQuery.data.length > 0 && <div className="pl-team-list">{membersQuery.data.map((member) => (
+          <article className="pl-team-row" key={member.id}>
+            <span className="pl-team-avatar" aria-hidden="true">{member.name.trim().slice(0, 1).toUpperCase()}</span>
+            <div className="pl-team-identity"><strong>{member.name}</strong><span>{member.email}{member.mobileNumber ? <> · <PhoneText value={member.mobileNumber} masked={getCurrentRole()?.includes('viewer')} /></> : ''}</span></div>
+            <div className="pl-team-role"><StatusBadge value={member.role.name} /><StatusBadge value={member.status} /></div>
+            <span className="pl-team-created">Joined {indiaDate(member.createdAt)}</span>
+          </article>
+        ))}</div>}
+        <p className="pl-api-note">Last-active time and editable role changes are not included in the current team API. Invitation links are one-time; email delivery is not configured.</p>
+      </Card>
+      <Card className="pl-team-role-matrix">
+        <header className="pl-detail-card__header"><div><h2>Current role access</h2><p>Available roles in this workspace</p></div></header>
+        <div className="pl-role-matrix"><div><strong>Business Owner</strong><span>Workspace access · invite teammates · business settings</span></div><div><strong>Business Manager</strong><span>Workspace access · view team accounts</span></div><div><strong>Business Agent</strong><span>Operational access · no team management</span></div></div>
+        <p className="pl-api-note">The API role model does not currently include separate Admin, Operator, or Viewer roles.</p>
+      </Card>
+      <Dialog open={inviteOpen} title="Invite a teammate" onClose={() => setInviteOpen(false)}>
+        <form className="pl-team-invite-form" onSubmit={(event) => void submit(event)}>
+          <p>Email delivery is not configured. Create a one-time link, then share it through a trusted channel.</p>
+          <label>Name<Input maxLength={100} required value={name} onChange={(event) => setName(event.target.value)} /></label>
+          <label>Email<Input type="email" maxLength={254} required value={email} onChange={(event) => setEmail(event.target.value)} /></label>
+          <label>Mobile number <span className="pl-optional-label">Optional</span><Input type="tel" maxLength={32} value={mobileNumber} onChange={(event) => setMobileNumber(event.target.value)} /></label>
+          <label>Role<select className="pl-input" value={role} onChange={(event) => setRole(event.target.value)}><option>Business Agent</option><option>Business Manager</option></select></label>
+          {invitation && <div className="pl-invitation-link"><label>One-time invitation link · expires {new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Kolkata' }).format(new Date(invitation.expiresAt))}<Input readOnly value={invitation.inviteUrl} /></label><Button type="button" variant="secondary" onClick={() => void copyInvitation()}>Copy link</Button></div>}
+          {message && <p className="pl-settings-message" role="status">{message}</p>}
+          {createInvitation.error && <p className="pl-form-error" role="alert">{createInvitation.error.message}</p>}
+          <footer className="pl-campaign-wizard__footer"><Button type="button" variant="secondary" onClick={() => setInviteOpen(false)}>Close</Button><Button type="submit" disabled={createInvitation.isPending}>{createInvitation.isPending ? 'Creating…' : invitation ? 'Create another link' : 'Create invitation'}</Button></footer>
         </form>
-
-        <section className="mt-6 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-          <h2 className="font-semibold text-slate-900">Workspace accounts</h2>
-          {membersQuery.isLoading && <p className="mt-4 text-sm text-slate-500">Loading team...</p>}
-          {membersQuery.error && <p role="alert" className="mt-4 text-sm text-red-700">{membersQuery.error.message}</p>}
-          <div className="mt-4 divide-y divide-slate-100">
-            {(membersQuery.data ?? []).map((member) => (
-              <article key={member.id} className="flex flex-wrap items-center justify-between gap-2 py-3">
-                <div><p className="font-medium text-slate-900">{member.name}</p><p className="text-sm text-slate-500">{member.email}{member.mobileNumber ? ` · ${member.mobileNumber}` : ''}</p></div>
-                <div className="flex flex-wrap gap-2"><StatusPill tone={statusTone(member.role.name)}>{member.role.name}</StatusPill><StatusPill tone={statusTone(member.status)}>{member.status}</StatusPill></div>
-              </article>
-            ))}
-          </div>
-        </section>
+      </Dialog>
     </InternalLayout>
   );
 }

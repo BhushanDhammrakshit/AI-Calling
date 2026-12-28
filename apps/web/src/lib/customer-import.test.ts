@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseCustomerCsv } from './customer-import';
+import { parseCustomerCsv, previewCustomerCsv } from './customer-import';
 
 describe('parseCustomerCsv', () => {
   it('parses quoted fields and defaults call consent to unverified', () => {
@@ -31,5 +31,26 @@ describe('parseCustomerCsv', () => {
       .toThrow('Consent status is invalid on CSV row 2');
     expect(() => parseCustomerCsv('customerName,mobileNumber,consentStatus\nA,+919876543210,CONSENTED'))
       .toThrow('Consent source is required on CSV row 2');
+  });
+
+  it('previews valid and invalid rows together before import', () => {
+    const preview = previewCustomerCsv(
+      'customerName,mobileNumber,pendingAmount\nA,+919876543210,25\nB,,invalid',
+    );
+    expect(preview.customers).toHaveLength(1);
+    expect(preview.rows[1]?.rowNumber).toBe(3);
+    expect(preview.rows[1]?.error).toContain('required');
+  });
+
+  it('supports mapping imported column names to customer fields', () => {
+    const preview = previewCustomerCsv(
+      'Full name,Phone,Due balance\nA,+919876543210,250',
+      { customerName: 'Full name', mobileNumber: 'Phone', pendingAmount: 'Due balance' },
+    );
+    expect(preview.customers[0]).toMatchObject({
+      customerName: 'A',
+      mobileNumber: '+919876543210',
+      pendingAmount: 250,
+    });
   });
 });

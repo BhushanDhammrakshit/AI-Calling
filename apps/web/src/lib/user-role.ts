@@ -1,0 +1,22 @@
+export function getCurrentRole(): string | null {
+  const token = localStorage.getItem('accessToken');
+  const encodedPayload = token?.split('.')[1];
+  if (!encodedPayload) return null;
+
+  try {
+    const normalized = encodedPayload.replace(/-/g, '+').replace(/_/g, '/');
+    const payload = JSON.parse(atob(normalized)) as { role?: unknown };
+    return typeof payload.role === 'string' ? payload.role.toLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function isViewer(): boolean {
+  return getCurrentRole()?.includes('viewer') ?? false;
+}
+
+export function canViewAIDebug(): boolean {
+  const role = getCurrentRole();
+  return role === 'business owner' || role === 'business manager' || role === 'owner' || role === 'admin';
+}

@@ -393,7 +393,7 @@ export default function LandingPage() {
         </div>
       </section>
 
-      <footer>
+      <footer className="landing-footer">
         <div className="footer-grid">
           <div>
             <Link to="/" aria-label="PromiseLine home"><BrandLogo inverse /></Link>
