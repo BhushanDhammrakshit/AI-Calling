@@ -375,6 +375,31 @@ export function isTranscriptAcceptable(
     || shortValidAnswers.test(normalized);
 }
 
+export function isClearAffirmativeConfirmation(text: string): boolean {
+  const normalized = text.normalize('NFC').trim().toLocaleLowerCase()
+    .replace(/[.!?,।]+$/u, '')
+    .replace(/\s+/g, ' ');
+  return new Set([
+    'yes',
+    'yeah',
+    'yep',
+    'correct',
+    "that's right",
+    'हो',
+    'होय',
+    'हां',
+    'हाँ',
+    'जी हाँ',
+    'હા',
+    'બરાબર',
+    'ஆம்',
+    'ஆமாம்',
+    'అవును',
+    'ಹೌದು',
+    'হ্যাঁ',
+  ]).has(normalized);
+}
+
 export function isWrongRecipientResponse(text: string): boolean {
   return /\b(?:wrong number|wrong person|not me|you have the wrong number)\b|गलत नंबर|गलत व्यक्ति|मैं वह व्यक्ति नहीं|चुकीचा नंबर|चुकीची व्यक्ती|हा माझा नंबर नाही|ખોટો નંબર|தவறான எண்|తప్పు నంబర్|ತಪ್ಪು ನಂಬರ್/i
     .test(text.trim().toLocaleLowerCase());

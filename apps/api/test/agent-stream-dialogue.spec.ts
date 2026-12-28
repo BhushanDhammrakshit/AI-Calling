@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import {
   applyConversationTurn,
+  buildSystemPrompt,
   resolvePaymentDate,
   StructuredAiResponse,
 } from '@ai-calling/payment-workflow';
@@ -18,6 +19,7 @@ import {
   finishCallAfterSpeech,
   InitialGreetingTranscriptGate,
   invalidateSpeechGeneration,
+  isClearAffirmativeConfirmation,
   InterruptedSpeechTracker,
   isEchoLikeOrTooShortTranscript,
   isGreetingOnlyTranscript,
@@ -116,6 +118,13 @@ describe('AgentStream transcript turns', () => {
     expect(isTranscriptAcceptable('background noise', 0.2, 'hi-IN')).toBe(false);
     expect(isTranscriptAcceptable('some English phrase', 0.9, 'fr-FR')).toBe(false);
     expect(isTranscriptAcceptable('yes', 0.9, 'en-IN')).toBe(true);
+  });
+
+  it('accepts a clear affirmative for payment-date read-back only', () => {
+    expect(isClearAffirmativeConfirmation('yes')).toBe(true);
+    expect(isClearAffirmativeConfirmation('होय।')).toBe(true);
+    expect(isClearAffirmativeConfirmation('maybe')).toBe(false);
+    expect(isClearAffirmativeConfirmation('no')).toBe(false);
   });
 
   it('starts with the account reminder instead of asking the customer to confirm identity', () => {
@@ -350,6 +359,118 @@ describe('Sarvam chat output recovery', () => {
 });
 
 describe('Payment promise parsing and turn limits', () => {
+  it('does not save a likely-background payment date until the customer confirms it', () => {
+    const commitment: StructuredAiResponse = {
+      speech_text: 'Thank you, goodbye.',
+      intent: 'PAYMENT_COMMITMENT',
+      next_stage: 'PAYMENT_COMMITMENT_RECEIVED',
+      payment_date: '2026-12-20',
+      payment_reason: null,
+      call_status: 'PAYMENT_COMMITTED',
+      next_action: 'end_call',
+      requires_followup: false,
+    };
+    const readback = applyConversationTurn(
+      'COLLECTING_PAYMENT_DATE',
+      'I will pay December 20',
+      commitment,
+      callDate,
+      'UTC',
+      60,
+      null,
+      null,
+      null,
+      {
+        requirePaymentDateConfirmation: true,
+        paymentDateConfirmationSpeech: (date) => `You will pay by ${date}, correct?`,
+      },
+    );
+
+    expect(readback).toMatchObject({
+      stage: 'COLLECTING_PAYMENT_DATE',
+      promisedPaymentDate: null,
+      completed: false,
+      confirmationRequiredDate: '2026-12-20',
+      response: {
+        speech_text: 'You will pay by 2026-12-20, correct?',
+        payment_date: null,
+        next_action: 'wait',
+      },
+    });
+
+    const unconfirmed = applyConversationTurn(
+      'COLLECTING_PAYMENT_DATE',
+      'no',
+      commitment,
+      callDate,
+      'UTC',
+      60,
+      null,
+      null,
+      null,
+      {
+        pendingPaymentDate: '2026-12-20',
+        confirmPendingPaymentDate: false,
+        paymentDateRetrySpeech: 'Please tell me the correct date.',
+      },
+    );
+    expect(unconfirmed.promisedPaymentDate).toBeNull();
+    expect(unconfirmed.stage).toBe('COLLECTING_PAYMENT_DATE');
+
+    const confirmed = applyConversationTurn(
+      'COLLECTING_PAYMENT_DATE',
+      'yes',
+      commitment,
+      callDate,
+      'UTC',
+      60,
+      null,
+      null,
+      null,
+      {
+        pendingPaymentDate: '2026-12-20',
+        confirmPendingPaymentDate: true,
+      },
+    );
+    expect(confirmed.promisedPaymentDate).toBe('2026-12-20');
+    expect(confirmed.completed).toBe(true);
+  });
+
+  it('keeps shadow-mode prompts and payment replies unchanged without an audio hint', () => {
+    const context = {
+      businessName: 'Example',
+      customerData: {},
+      knowledgeBase: '',
+      language: 'Marathi',
+      currentDate: '2026-12-16',
+      paymentExtensionLimit: 60,
+      flowStage: 'COLLECTING_PAYMENT_DATE' as const,
+    };
+    expect(buildSystemPrompt(context)).not.toContain('audio_level_hint');
+    expect(buildSystemPrompt({ ...context, audioLevelHint: 'likely_background' }))
+      .toContain("audio_level_hint=likely_background means the speech was much quieter than the customer's usual voice");
+
+    const response: StructuredAiResponse = {
+      speech_text: 'Thank you, goodbye.',
+      intent: 'PAYMENT_COMMITMENT',
+      payment_date: '2026-12-20',
+      payment_reason: null,
+      call_status: 'PAYMENT_COMMITTED',
+      next_action: 'end_call',
+      requires_followup: false,
+    };
+    const shadowResult = applyConversationTurn(
+      'COLLECTING_PAYMENT_DATE',
+      'I will pay December 20',
+      response,
+      callDate,
+      'UTC',
+      60,
+      null,
+    );
+    expect(shadowResult.promisedPaymentDate).toBe('2026-12-20');
+  });
+
   it('records a range such as 4-5 months using the latest promised month', () => {
     expect(resolvePaymentDate('I can pay in 4-5 months', callDate, 'UTC', 30)).toEqual({
       date: '2027-05-16',

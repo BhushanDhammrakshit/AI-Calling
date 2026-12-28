@@ -16,6 +16,12 @@ import {
   PaymentOutcome,
   StructuredAiResponse,
 } from '@ai-calling/payment-workflow';
+import {
+  AudioLevelClass,
+  CallLevelTracker,
+  classifyLevel,
+  frameDb,
+} from './audio-level';
 import type { AgentCallContext } from './call-worker';
 import { finalizeCallOutcome } from './call-outcomes';
 import {
@@ -26,6 +32,7 @@ import {
   finishCallAfterSpeech,
   GREETING_RESPONSE_PAUSE_MS,
   InitialGreetingTranscriptGate,
+  isClearAffirmativeConfirmation,
   invalidateSpeechGeneration,
   InterruptedSpeechTracker,
   isEchoLikeOrTooShortTranscript,
@@ -44,6 +51,80 @@ interface PlivoEvent {
   start?: { streamId?: string };
   media?: { payload?: string };
   name?: string;
+}
+
+interface TranscriptLevelSignal {
+  levelDb: number | null;
+  snrDb: number | null;
+  relativeDb: number | null;
+  levelClass: AudioLevelClass;
+  noiseFloorDb: number;
+}
+
+function roundedDb(value: number | null | undefined): number | null {
+  return value === null || value === undefined ? null : Math.round(value * 10) / 10;
+}
+
+function redactPhoneNumbers(text: string): string {
+  return text.replace(/(?<!\d)(?:\+?\d[\s().-]*){10,15}(?!\d)/g, '[redacted]');
+}
+
+function paymentDateReadback(language: string, date: string): string {
+  const locale: Record<string, string> = {
+    English: 'en-IN',
+    Hindi: 'hi-IN',
+    Marathi: 'mr-IN',
+    Gujarati: 'gu-IN',
+    Tamil: 'ta-IN',
+    Telugu: 'te-IN',
+    Kannada: 'kn-IN',
+    Bengali: 'bn-IN',
+  };
+  const spokenDate = new Intl.DateTimeFormat(locale[language] ?? 'en-IN', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'UTC',
+  }).format(new Date(`${date}T12:00:00.000Z`));
+  const prompts: Record<string, string> = {
+    English: `You will pay by ${spokenDate}, correct?`,
+    Hindi: `आप ${spokenDate} तक भुगतान करेंगे, सही?`,
+    Marathi: `तुम्ही ${spokenDate}पर्यंत भरणार, बरोबर?`,
+    Gujarati: `તમે ${spokenDate} સુધી ચૂકવશો, બરાબર?`,
+    Tamil: `நீங்கள் ${spokenDate}-க்குள் செலுத்துவீர்கள், சரிதானே?`,
+    Telugu: `మీరు ${spokenDate}లోపు చెల్లిస్తారు, కదా?`,
+    Kannada: `ನೀವು ${spokenDate}ರೊಳಗೆ ಪಾವತಿಸುತ್ತೀರಿ, ಸರಿಯೇ?`,
+    Bengali: `আপনি ${spokenDate}-এর মধ্যে দেবেন, ঠিক?`,
+  };
+  return prompts[language] ?? prompts.English;
+}
+
+function noisyLinePrompt(language: string): string {
+  const prompts: Record<string, string> = {
+    English: 'The line is noisy. Could you move somewhere quieter, please?',
+    Hindi: 'लाइन पर शोर है। कृपया किसी शांत जगह पर जाकर बात करें।',
+    Marathi: 'लाइनवर आवाज आहे. कृपया शांत ठिकाणी जाऊन बोला.',
+    Gujarati: 'લાઇન પર અવાજ છે. કૃપા કરીને શાંત જગ્યાએ જઈને વાત કરો.',
+    Tamil: 'அழைப்பில் சத்தம் கேட்கிறது. அமைதியான இடத்திற்குச் சென்று பேச முடியுமா?',
+    Telugu: 'లైన్‌లో శబ్దం ఉంది. దయచేసి నిశ్శబ్దమైన చోటుకు వెళ్లి మాట్లాడండి.',
+    Kannada: 'ಲೈನ್‌ನಲ್ಲಿ ಶಬ್ದವಿದೆ. ದಯವಿಟ್ಟು ಶಾಂತವಾದ ಸ್ಥಳಕ್ಕೆ ಹೋಗಿ ಮಾತನಾಡಿ.',
+    Bengali: 'লাইনে অনেক শব্দ হচ্ছে। দয়া করে শান্ত জায়গায় গিয়ে কথা বলুন।',
+  };
+  return prompts[language] ?? prompts.English;
+}
+
+function paymentDateRetryPrompt(language: string): string {
+  const prompts: Record<string, string> = {
+    English: 'I have not recorded that date. Please tell me the correct payment date.',
+    Hindi: 'मैंने वह तारीख दर्ज नहीं की है। कृपया सही भुगतान तारीख बताएं।',
+    Marathi: 'मी ती तारीख नोंदवलेली नाही. कृपया योग्य तारीख सांगा.',
+    Gujarati: 'મેં તે તારીખ નોંધેલી નથી. કૃપા કરીને સાચી ચુકવણીની તારીખ જણાવો.',
+    Tamil: 'அந்த தேதியை நான் பதிவு செய்யவில்லை. சரியான கட்டண தேதியைச் சொல்லுங்கள்.',
+    Telugu: 'ఆ తేదీని నమోదు చేయలేదు. దయచేసి సరైన చెల్లింపు తేదీని చెప్పండి.',
+    Kannada: 'ಆ ದಿನಾಂಕವನ್ನು ದಾಖಲಿಸಿಲ್ಲ. ದಯವಿಟ್ಟು ಸರಿಯಾದ ಪಾವತಿ ದಿನಾಂಕವನ್ನು ತಿಳಿಸಿ.',
+    Bengali: 'আমি সেই তারিখটি নথিভুক্ত করিনি। অনুগ্রহ করে সঠিক তারিখটি বলুন।',
+  };
+  return prompts[language] ?? prompts.English;
 }
 
 interface PlivoMessageSource {
@@ -1527,6 +1608,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         languageCode?: string;
         timestamp: string;
         speechDurationMs?: number;
+        levelSignal?: TranscriptLevelSignal;
       }>();
       let lastGreetingWaitState = '';
       let replyQueue = Promise.resolve();
@@ -1537,6 +1619,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
       let vadSpeechSeen = false;
       let vadSpeechStartedAt = 0;
       let vadSpeechEndedAt = 0;
+      const levelTracker = new CallLevelTracker();
       let briefInterruptionPromptPending = false;
       let awaitingBriefInterruptionTranscript = false;
       let briefInterruptionTranscript: {
@@ -1545,6 +1628,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         languageCode?: string;
         timestamp: string;
         speechDurationMs?: number;
+        levelSignal?: TranscriptLevelSignal;
       } | undefined;
       let skipGreetingFollowUp = false;
       let processDeferredTranscript = () => {};
@@ -1561,6 +1645,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         languageCode?: string;
         timestamp: string;
         speechDurationMs?: number;
+        levelSignal?: TranscriptLevelSignal;
       } | undefined;
       const conversationMessages: Array<{ role: 'user' | 'assistant'; content: string }> = [];
       let finalizePromise: Promise<void> | null = null;
@@ -1575,6 +1660,9 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
       let followUpReason: string | null = null;
       let paymentClaimedPaid = false;
       let unproductiveTurns = 0;
+      let consecutiveLikelyBackgroundTurns = 0;
+      let noisyLinePrompted = false;
+      let pendingDateConfirmation: string | null = null;
       let endRequested = false;
       let silenceTimer: NodeJS.Timeout | undefined;
       let silenceTimerGeneration = 0;
@@ -1593,6 +1681,18 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         ? configuredExtensionLimit
         : 30;
       const timeZone = process.env.BUSINESS_TIME_ZONE ?? 'Asia/Kolkata';
+      const backgroundSignalMode = process.env.BACKGROUND_SIGNAL_MODE ?? 'shadow';
+      if (!['off', 'shadow', 'active'].includes(backgroundSignalMode)) {
+        throw new Error('BACKGROUND_SIGNAL_MODE must be off, shadow, or active');
+      }
+
+      const levelLogFields = (signal?: TranscriptLevelSignal) => ({
+        levelDb: roundedDb(signal?.levelDb),
+        snrDb: roundedDb(signal?.snrDb),
+        relativeDb: roundedDb(signal?.relativeDb),
+        levelClass: signal?.levelClass ?? 'unknown',
+        noiseFloorDb: roundedDb(signal?.noiseFloorDb ?? levelTracker.noiseFloorDb),
+      });
 
       const clearSilenceTimer = () => {
         if (silenceTimer) clearTimeout(silenceTimer);
@@ -1984,7 +2084,13 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         preparedAudio?: Buffer,
         sttTelemetry?: { confidence?: number; languageCode?: string; timestamp: string },
         suppressSilenceTimer = false,
+        levelSignal?: TranscriptLevelSignal,
       ) => {
+        const activeLikelyBackground = backgroundSignalMode === 'active'
+          && levelSignal?.levelClass === 'likely_background';
+        const shouldSuppressSilenceTimer = suppressSilenceTimer || activeLikelyBackground;
+        const confirmsPendingDate = pendingDateConfirmation !== null
+          && isClearAffirmativeConfirmation(customerText);
         const stateBefore = currentStage;
         const isGreetingReply = intentHint === 'GREETING' && preparedResponse !== undefined;
         const greetingPreparationStartedAt = performance.now();
@@ -2001,10 +2107,11 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
             event: 'voice_turn',
             callId,
             timestamp: new Date().toISOString(),
-            sttText: customerText,
+            sttText: redactPhoneNumbers(customerText),
             sttConfidence: sttTelemetry?.confidence ?? null,
             sttLanguageCode: sttTelemetry?.languageCode ?? null,
             sttTimestamp: sttTelemetry?.timestamp ?? null,
+            ...levelLogFields(levelSignal),
             ttsPlaying: aiSpeaking,
             llmRequestId: llmTelemetry?.requestId ?? null,
             finishReason: llmTelemetry?.finishReason ?? null,
@@ -2018,7 +2125,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           }));
         };
 
-        if (isWrongRecipientResponse(customerText)) {
+        if (!activeLikelyBackground && isWrongRecipientResponse(customerText)) {
           currentStage = 'COMPLETED';
           endRequested = true;
           callHangupReason = 'wrong_recipient';
@@ -2077,6 +2184,9 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
             paymentExtensionLimit: extensionLimit,
             flowStage: currentStage,
             previousIntent,
+            ...(backgroundSignalMode === 'active'
+              ? { audioLevelHint: levelSignal?.levelClass ?? 'unknown' }
+              : {}),
           };
           prompt = buildSystemPrompt(promptContext);
           logStreamTiming('voice_prompt_build_completed', {
@@ -2138,6 +2248,14 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         const fallbackUsed = modelResponse === null;
         const safeModelResponse = modelResponse ?? fallbackStructuredResponse(context);
         if (intentHint) safeModelResponse.intent = intentHint;
+        const requiresPaymentDateConfirmation = backgroundSignalMode === 'active'
+          && pendingDateConfirmation === null
+          && safeModelResponse.intent === 'PAYMENT_COMMITMENT'
+          && safeModelResponse.payment_date !== null
+          && (
+            levelSignal?.levelClass === 'likely_background'
+            || (sttTelemetry?.confidence !== undefined && sttTelemetry.confidence < 0.6)
+          );
         const result = applyConversationTurn(
           currentStage,
           customerText,
@@ -2148,7 +2266,19 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           paymentReason,
           dateContext.latestAllowedDate,
           previousIntent,
+          {
+            requirePaymentDateConfirmation: requiresPaymentDateConfirmation,
+            pendingPaymentDate: pendingDateConfirmation,
+            confirmPendingPaymentDate: confirmsPendingDate,
+            paymentDateConfirmationSpeech: (date) => paymentDateReadback(context.language, date),
+            paymentDateRetrySpeech: paymentDateRetryPrompt(context.language),
+          },
         );
+        if (result.confirmationRequiredDate) {
+          pendingDateConfirmation = result.confirmationRequiredDate;
+        } else if (pendingDateConfirmation !== null) {
+          pendingDateConfirmation = null;
+        }
         const previousAssistant = conversationMessages
           .slice(0, -1)
           .reverse()
@@ -2159,7 +2289,27 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         const productive = result.completed
           || result.promisedPaymentDate !== null
           || (result.stage !== stateBefore && !repeatedSpeech);
-        unproductiveTurns = advanceUnproductiveTurns(unproductiveTurns, productive, isGreetingReply);
+        if (
+          safeModelResponse.intent !== 'UNCLEAR_RESPONSE'
+          && safeModelResponse.intent !== 'OTHER'
+          && (levelSignal?.levelClass === 'normal' || levelSignal?.levelClass === 'unknown')
+          && levelSignal.levelDb !== null
+          && levelSignal.levelDb !== undefined
+        ) {
+          levelTracker.recordCustomerUtterance(levelSignal.levelDb);
+        }
+        unproductiveTurns = advanceUnproductiveTurns(
+          unproductiveTurns,
+          productive,
+          isGreetingReply || result.confirmationRequiredDate !== undefined,
+        );
+        if (result.confirmationRequiredDate === undefined) {
+          if (activeLikelyBackground && !productive) {
+            consecutiveLikelyBackgroundTurns += 1;
+          } else if (productive || levelSignal?.levelClass !== 'likely_background') {
+            consecutiveLikelyBackgroundTurns = 0;
+          }
+        }
         let response = repeatedSpeech
           ? {
               ...result.response,
@@ -2168,6 +2318,15 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
               next_action: 'wait' as const,
             }
           : result.response;
+        if (
+          activeLikelyBackground
+          && !productive
+          && consecutiveLikelyBackgroundTurns >= 2
+          && !noisyLinePrompted
+        ) {
+          response = { ...response, speech_text: noisyLinePrompt(context.language) };
+          noisyLinePrompted = true;
+        }
         let completed = result.completed;
         if (!completed && unproductiveTurns >= MAX_UNPRODUCTIVE_TURNS) {
           response = {
@@ -2242,7 +2401,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
             return { failed: true as const, error };
           },
         );
-        clearSilenceTimer();
+        if (!activeLikelyBackground) clearSilenceTimer();
         if (isGreetingReply) {
           logTurn(response, fallbackUsed, llmTelemetry);
           const playback = reply(
@@ -2251,7 +2410,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
             completed,
             preparedAudio,
             true,
-            !suppressSilenceTimer,
+            !shouldSuppressSilenceTimer,
           );
           const [, workflowResult] = await Promise.all([playback, workflowWrite]);
           if (workflowResult.failed) throw workflowResult.error;
@@ -2259,9 +2418,9 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           const workflowResult = await workflowWrite;
           if (workflowResult.failed) throw workflowResult.error;
           logTurn(response, fallbackUsed, llmTelemetry);
-          await reply(response, audit, completed, preparedAudio, false, !suppressSilenceTimer);
+          await reply(response, audit, completed, preparedAudio, false, !shouldSuppressSilenceTimer);
         }
-        if (!completed && response.next_action === 'wait' && !suppressSilenceTimer) {
+        if (!completed && response.next_action === 'wait' && !shouldSuppressSilenceTimer) {
           armSilenceTimer(activityGeneration, currentStage);
         }
       };
@@ -2273,6 +2432,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         languageCode?: string,
         timestamp = new Date().toISOString(),
         speechDurationMs?: number,
+        levelSignal?: TranscriptLevelSignal,
       ) => {
         const normalizedText = text.trim().replace(/\s+/g, ' ').toLowerCase();
         const now = Date.now();
@@ -2290,11 +2450,12 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         console.info(JSON.stringify({
           event: 'voice_stt_final',
           callId,
-          text,
+          text: redactPhoneNumbers(text),
           timestamp,
           confidence: confidence ?? null,
           languageCode: languageCode ?? null,
           ttsPlaying: aiSpeaking,
+          ...levelLogFields(levelSignal),
         }));
         if (
           endRequested
@@ -2305,10 +2466,14 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         ) {
           return;
         }
-        silenceRetryTracker.onSpeech();
-        speechActivityGeneration += 1;
-        silenceTimerGeneration += 1;
-        clearSilenceTimer();
+        const activeLikelyBackground = backgroundSignalMode === 'active'
+          && levelSignal?.levelClass === 'likely_background';
+        if (!activeLikelyBackground) {
+          silenceRetryTracker.onSpeech();
+          speechActivityGeneration += 1;
+          silenceTimerGeneration += 1;
+          clearSilenceTimer();
+        }
         if (
           (speechDurationMs !== undefined && speechDurationMs < 350)
           || !isTranscriptAcceptable(text, confidence, languageCode)
@@ -2316,20 +2481,37 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           console.info(JSON.stringify({
             event: 'voice_stt_filtered',
             callId,
-            text,
+            text: redactPhoneNumbers(text),
             timestamp,
             confidence: confidence ?? null,
             languageCode: languageCode ?? null,
+            ...levelLogFields(levelSignal),
             reason: speechDurationMs !== undefined && speechDurationMs < 350
               ? 'speech_too_short'
               : 'low_confidence_short_or_wrong_language',
           }));
           unproductiveTurns = advanceUnproductiveTurns(unproductiveTurns, false);
-          if (clarificationAsked && unproductiveTurns < MAX_UNPRODUCTIVE_TURNS) return;
+          if (activeLikelyBackground) {
+            consecutiveLikelyBackgroundTurns += 1;
+          } else {
+            consecutiveLikelyBackgroundTurns = 0;
+          }
+          const requestNoisyLinePrompt = activeLikelyBackground
+            && consecutiveLikelyBackgroundTurns >= 2
+            && !noisyLinePrompted;
+          if (
+            clarificationAsked
+            && unproductiveTurns < MAX_UNPRODUCTIVE_TURNS
+            && !requestNoisyLinePrompt
+          ) return;
           clarificationAsked = true;
           const completed = unproductiveTurns >= MAX_UNPRODUCTIVE_TURNS;
           const response: StructuredAiResponse = {
-            speech_text: completed ? politeFarewell(context.language) : unclearSpeech(context.language),
+            speech_text: completed
+              ? politeFarewell(context.language)
+              : requestNoisyLinePrompt
+                ? noisyLinePrompt(context.language)
+                : unclearSpeech(context.language),
             intent: 'UNCLEAR_RESPONSE',
             payment_date: null,
             payment_reason: paymentReason,
@@ -2337,6 +2519,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
             next_action: completed ? 'end_call' : 'wait',
             requires_followup: completed,
           };
+          if (requestNoisyLinePrompt) noisyLinePrompted = true;
           if (completed) {
             endRequested = true;
             currentStage = 'COMPLETED';
@@ -2348,10 +2531,11 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
             event: 'voice_turn',
             callId,
             timestamp,
-            sttText: text,
+            sttText: redactPhoneNumbers(text),
             sttConfidence: confidence ?? null,
             sttLanguageCode: languageCode ?? null,
             sttTimestamp: timestamp,
+            ...levelLogFields(levelSignal),
             ttsPlaying: aiSpeaking,
             llmRequestId: null,
             finishReason: null,
@@ -2365,8 +2549,17 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           turnLocked = true;
           void persistWorkflow(currentStage, response, completed)
             .then(async () => {
-              await reply(response, ruleAudit('UNCLEAR_RESPONSE', text), completed);
-              if (!completed) armSilenceTimer(speechActivityGeneration, currentStage);
+              await reply(
+                response,
+                ruleAudit('UNCLEAR_RESPONSE', text),
+                completed,
+                undefined,
+                false,
+                !activeLikelyBackground,
+              );
+              if (!completed && !activeLikelyBackground) {
+                armSilenceTimer(speechActivityGeneration, currentStage);
+              }
             })
             .catch((error: unknown) => {
               console.error(JSON.stringify({
@@ -2447,7 +2640,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           confidence,
           languageCode,
           timestamp,
-        })
+        }, activeLikelyBackground, levelSignal)
           .catch((error: unknown) => {
             console.error(JSON.stringify({
               event: 'voice_reply_failed',
@@ -2468,6 +2661,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         languageCode?: string;
         timestamp: string;
         speechDurationMs?: number;
+        levelSignal?: TranscriptLevelSignal;
       }) => {
         if (interruptedSpeechTracker.shouldIgnoreTranscript()) return;
         if (interruptedSpeechTracker.shouldDeferTranscript() || aiSpeaking || aiReplyActive) {
@@ -2485,6 +2679,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
                 speechDurationMs: transcript.speechDurationMs === undefined
                   ? deferredTranscriptWhileAiSpeaking.speechDurationMs
                   : (deferredTranscriptWhileAiSpeaking.speechDurationMs ?? 0) + transcript.speechDurationMs,
+                levelSignal: transcript.levelSignal ?? deferredTranscriptWhileAiSpeaking.levelSignal,
               }
             : transcript;
           return;
@@ -2502,6 +2697,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
                 ? transcript.confidence
                 : Math.min(deferredTranscript.confidence, transcript.confidence),
             languageCode: transcript.languageCode ?? deferredTranscript.languageCode,
+            levelSignal: transcript.levelSignal ?? deferredTranscript.levelSignal,
           };
         }
 
@@ -2528,6 +2724,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           transcript.languageCode,
           transcript.timestamp,
           transcript.speechDurationMs,
+          transcript.levelSignal,
         );
       };
 
@@ -2574,6 +2771,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         languageCode?: string;
         timestamp: string;
         speechDurationMs?: number;
+        levelSignal?: TranscriptLevelSignal;
       }) => {
         if (!awaitingBriefInterruptionTranscript) return;
         briefInterruptionTranscript = briefInterruptionTranscript
@@ -2587,6 +2785,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
                   : Math.min(briefInterruptionTranscript.confidence, transcript.confidence),
               languageCode: transcript.languageCode ?? briefInterruptionTranscript.languageCode,
               timestamp: transcript.timestamp,
+              levelSignal: transcript.levelSignal ?? briefInterruptionTranscript.levelSignal,
             }
           : transcript;
         if (!isTranscriptAcceptable(
@@ -2614,6 +2813,23 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         const speechDurationMs = vadSpeechSeen && vadSpeechEndedAt > vadSpeechStartedAt
           ? vadSpeechEndedAt - vadSpeechStartedAt
           : undefined;
+        const utteranceMeasurement = vadSpeechSeen && vadSpeechStartedAt > 0 && vadSpeechEndedAt >= vadSpeechStartedAt
+          ? levelTracker.utteranceLevel(vadSpeechStartedAt, vadSpeechEndedAt)
+          : { levelDb: null, snrDb: null, frames: 0 };
+        const relativeDb = utteranceMeasurement.levelDb === null
+          ? null
+          : levelTracker.relativeDb(utteranceMeasurement.levelDb);
+        const levelSignal: TranscriptLevelSignal = {
+          levelDb: utteranceMeasurement.levelDb,
+          snrDb: utteranceMeasurement.snrDb,
+          relativeDb,
+          levelClass: classifyLevel({
+            levelDb: utteranceMeasurement.levelDb,
+            snrDb: utteranceMeasurement.snrDb,
+            relativeDb,
+          }),
+          noiseFloorDb: levelTracker.noiseFloorDb,
+        };
         pendingTranscriptConfidence = undefined;
         pendingTranscriptLanguage = undefined;
         pendingTranscriptTimestamp = '';
@@ -2622,7 +2838,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           vadSpeechStartedAt = 0;
           vadSpeechEndedAt = 0;
         }
-        const transcript = { text, confidence, languageCode, timestamp, speechDurationMs };
+        const transcript = { text, confidence, languageCode, timestamp, speechDurationMs, levelSignal };
         if (awaitingBriefInterruptionTranscript) {
           considerBriefInterruptionTranscript(transcript);
         } else {
@@ -2718,6 +2934,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
               pendingTranscript.languageCode,
               pendingTranscript.timestamp,
               pendingTranscript.speechDurationMs,
+              pendingTranscript.levelSignal,
             );
           }
         })().catch((error: unknown) => {
@@ -3006,6 +3223,12 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         } else if (event.event === 'media' && event.media?.payload) {
           const mulaw = Buffer.from(event.media.payload, 'base64');
           const pcm8k = mulawToPcm(mulaw);
+          levelTracker.pushFrame(
+            Date.now(),
+            frameDb(pcm8k),
+            vadSpeechSeen && vadSpeechStartedAt > vadSpeechEndedAt,
+            !aiSpeaking,
+          );
           const pcm16k = resamplePcm16(
             pcm8k,
             PLIVO_SAMPLE_RATE,

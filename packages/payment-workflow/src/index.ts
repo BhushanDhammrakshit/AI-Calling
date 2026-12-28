@@ -60,6 +60,7 @@ export interface WorkflowContext {
   currentDate: string;
   paymentExtensionLimit: number;
   flowStage: ConversationStage;
+  audioLevelHint?: 'normal' | 'likely_background' | 'unknown';
 }
 
 export interface StructuredAiResponse {
@@ -87,6 +88,15 @@ export interface WorkflowResult {
   followUpReason: string | null;
   paymentClaimedPaid: boolean;
   completed: boolean;
+  confirmationRequiredDate?: string;
+}
+
+export interface ConversationTurnOptions {
+  requirePaymentDateConfirmation?: boolean;
+  pendingPaymentDate?: string | null;
+  confirmPendingPaymentDate?: boolean;
+  paymentDateConfirmationSpeech?: (date: string) => string;
+  paymentDateRetrySpeech?: string;
 }
 
 export interface DateResolution {
@@ -422,9 +432,12 @@ today: ${promptValue(context.todayDate)} (${promptValue(context.todayWeekday)}),
 latest_allowed_payment_date: ${promptValue(context.latestAllowedDate)}
 current_stage: ${promptValue(context.flowStage)}
 previous_intent: ${promptValue(context.previousIntent)}
+${context.audioLevelHint === undefined ? '' : `audio_level_hint: ${promptValue(context.audioLevelHint)}`}
 </call_data>
 
 RULES
+${context.audioLevelHint === undefined ? '' : `audio_level_hint=${context.audioLevelHint}
+audio_level_hint=likely_background means the speech was much quieter than the customer's usual voice and may be background talk. Do not record a payment date or commitment from it. If the text is not clearly an answer to your last question, use UNCLEAR_RESPONSE and ask the customer to repeat. If it contains a date or commitment, repeat it back and ask the customer to confirm before recording.`}
 1. Speak 5–15 words per reply, short and polite. One question per reply. Write amounts as numerals.
 2. Use only facts in <call_data>. Never invent reasons, dates, policies, contacts or promises. Do not promise extensions or approvals.
 3. Answer the customer's latest message directly. Never repeat your previous reply or restate the reminder unless the customer asks for it again.
@@ -479,8 +492,11 @@ export function buildSystemPrompt(context: WorkflowContext): string {
 - Current date and timezone: ${JSON.stringify(context.currentDate)}
 - Allowed payment extension: ${JSON.stringify(context.paymentExtensionLimit)}
 - Current conversation stage: ${JSON.stringify(context.flowStage)}
+${context.audioLevelHint === undefined ? '' : `- Audio level hint: ${JSON.stringify(context.audioLevelHint)}`}
 **CORE RULES**
 
+${context.audioLevelHint === undefined ? '' : `audio_level_hint=${context.audioLevelHint}
+audio_level_hint=likely_background means the speech was much quieter than the customer's usual voice and may be background talk. Do not record a payment date or commitment from it. If the text is not clearly an answer to your last question, use UNCLEAR_RESPONSE and ask the customer to repeat. If it contains a date or commitment, repeat it back and ask the customer to confirm before recording.`}
 1. Use the conversation history and current stage to decide the most natural next response and next_stage.
 2. Keep spoken responses short, natural, polite, and conversational. Prefer 5–15 words.
 3. Speak only in the required response language above.
@@ -613,10 +629,45 @@ export function applyConversationTurn(
   existingReason: string | null,
   latestAllowedDate?: string | null,
   previousIntent?: CustomerIntent | null,
+  options: ConversationTurnOptions = {},
 ): WorkflowResult {
+  let effectiveModelResponse = modelResponse;
+  if (options.pendingPaymentDate) {
+    if (!options.confirmPendingPaymentDate) {
+      return {
+        stage: 'COLLECTING_PAYMENT_DATE',
+        response: {
+          speech_text: options.paymentDateRetrySpeech ?? 'कृपया योग्य तारीख सांगा.',
+          intent: 'UNCLEAR_RESPONSE',
+          payment_date: null,
+          payment_reason: existingReason,
+          call_status: 'CONVERSATION_COMPLETED',
+          next_action: 'wait',
+          requires_followup: false,
+        },
+        promisedPaymentDate: null,
+        paymentReason: existingReason,
+        requiresFollowup: false,
+        followUpReason: null,
+        paymentClaimedPaid: false,
+        completed: false,
+      };
+    }
+    effectiveModelResponse = {
+      speech_text: modelResponse?.speech_text ?? '',
+      intent: 'PAYMENT_COMMITMENT',
+      next_stage: 'PAYMENT_COMMITMENT_RECEIVED',
+      payment_date: options.pendingPaymentDate,
+      payment_reason: modelResponse?.payment_reason ?? null,
+      call_status: modelResponse?.call_status ?? 'CONVERSATION_COMPLETED',
+      next_action: modelResponse?.next_action ?? 'wait',
+      requires_followup: modelResponse?.requires_followup ?? false,
+    };
+  }
+
   const customerDate = resolvePaymentDate(customerText, callDate, timeZone, extensionLimit);
-  const modelDate = modelResponse?.payment_date
-    ? resolvePaymentDate(modelResponse.payment_date, callDate, timeZone, extensionLimit)
+  const modelDate = effectiveModelResponse?.payment_date
+    ? resolvePaymentDate(effectiveModelResponse.payment_date, callDate, timeZone, extensionLimit)
     : customerDate;
   const resolvedDate = customerDate.date || customerDate.ambiguous || customerDate.inPast
     ? customerDate
@@ -627,7 +678,7 @@ export function applyConversationTurn(
       ? resolvedDate.date > latestAllowedDate
       : resolvedDate.exceedsLimit,
   };
-  let intent = modelResponse?.intent ?? 'UNCLEAR_RESPONSE';
+  let intent = effectiveModelResponse?.intent ?? 'UNCLEAR_RESPONSE';
   if (
     (intent === 'UNCLEAR_RESPONSE' || intent === 'OTHER' || intent === 'PAYMENT_DELAY_REASON') &&
     dateResolution.date &&
@@ -636,10 +687,40 @@ export function applyConversationTurn(
     intent = 'PAYMENT_COMMITMENT';
   }
   const reason = intent === 'PAYMENT_DELAY_REASON'
-    ? modelResponse?.payment_reason?.trim() || customerText.trim()
-    : modelResponse?.payment_reason?.trim() || existingReason;
-  const fallback = modelResponse?.speech_text || 'कृपया थोडक्यात स्पष्ट करा.';
-  const modelStage = modelResponse?.next_stage;
+    ?     effectiveModelResponse?.payment_reason?.trim() || customerText.trim()
+    : effectiveModelResponse?.payment_reason?.trim() || existingReason;
+  const fallback = effectiveModelResponse?.speech_text || 'कृपया थोडक्यात स्पष्ट करा.';
+  const modelStage = effectiveModelResponse?.next_stage;
+
+  if (
+    options.requirePaymentDateConfirmation
+    && intent === 'PAYMENT_COMMITMENT'
+    && dateResolution.date
+    && !dateResolution.ambiguous
+    && !dateResolution.inPast
+  ) {
+    return {
+      stage: 'COLLECTING_PAYMENT_DATE',
+      response: {
+        speech_text: options.paymentDateConfirmationSpeech
+          ? options.paymentDateConfirmationSpeech(dateResolution.date)
+          : `तुम्ही ${dateResolution.date}पर्यंत भरणार, बरोबर?`,
+        intent: 'PAYMENT_COMMITMENT',
+        payment_date: null,
+        payment_reason: reason,
+        call_status: 'CONVERSATION_COMPLETED',
+        next_action: 'wait',
+        requires_followup: false,
+      },
+      promisedPaymentDate: null,
+      paymentReason: reason,
+      requiresFollowup: false,
+      followUpReason: null,
+      paymentClaimedPaid: false,
+      completed: false,
+      confirmationRequiredDate: dateResolution.date,
+    };
+  }
 
   if (!customerText.trim() && stage === 'GREETING') {
     return {
