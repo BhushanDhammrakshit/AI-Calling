@@ -2608,3 +2608,248 @@
     max-width: 48%;
   }
 }
+.pl-audio-test {
+  display: grid;
+  grid-template-columns: minmax(320px, 1fr) minmax(260px, 360px);
+  gap: 24px;
+  max-width: 980px;
+}
+
+.pl-audio-test__preview,
+.pl-audio-test__details {
+  border: 1px solid #e2e8f0;
+  border-radius: 18px;
+  background: #fff;
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.06);
+}
+
+.pl-audio-test__preview {
+  display: grid;
+  place-items: center;
+  min-height: 520px;
+  background: linear-gradient(145deg, #f8fafc, #eef4ff);
+}
+
+.pl-audio-test__phone {
+  width: min(340px, calc(100% - 32px));
+  text-align: center;
+}
+
+.pl-audio-test__status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  color: #64748b;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.pl-audio-test__status span {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #94a3b8;
+}
+
+.pl-audio-test__status.is-live {
+  background: #ecfdf5;
+  color: #047857;
+}
+
+.pl-audio-test__status.is-live span {
+  background: #10b981;
+  box-shadow: 0 0 0 5px rgba(16, 185, 129, 0.12);
+}
+
+.pl-audio-test__avatar {
+  display: grid;
+  place-items: center;
+  width: 82px;
+  height: 82px;
+  margin: 30px auto 18px;
+  border-radius: 50%;
+  color: #fff;
+  background: #2563eb;
+  box-shadow: 0 16px 30px rgba(37, 99, 235, 0.24);
+}
+
+.pl-audio-test__phone h2 {
+  margin: 0 0 5px;
+  font-size: 22px;
+}
+
+.pl-audio-test__phone > p {
+  max-width: 300px;
+  margin: 0 auto;
+  overflow-wrap: anywhere;
+  color: #64748b;
+  font-size: 12px;
+}
+
+.pl-audio-test__timer {
+  margin: 24px 0 8px;
+  color: #475569;
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+}
+
+.pl-audio-test__seek,
+.pl-audio-test__volume input {
+  accent-color: #2563eb;
+}
+
+.pl-audio-test__seek {
+  width: 100%;
+}
+
+.pl-audio-test__controls {
+  display: grid;
+  grid-template-columns: 44px 58px 44px;
+  justify-content: center;
+  align-items: center;
+  gap: 14px;
+  margin-top: 18px;
+}
+
+.pl-audio-test__controls button {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: 1px solid #dbe3ef;
+  border-radius: 50%;
+  background: #fff;
+  color: #334155;
+  cursor: pointer;
+}
+
+.pl-audio-test__controls .pl-audio-test__play {
+  width: 58px;
+  height: 58px;
+  border: 0;
+  background: #2563eb;
+  color: #fff;
+  box-shadow: 0 10px 22px rgba(37, 99, 235, 0.28);
+}
+
+.pl-audio-test__volume {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  color: #64748b;
+}
+
+.pl-audio-test__volume input {
+  width: 70px;
+  margin-left: 5px;
+}
+
+.pl-audio-test__details {
+  padding: 22px;
+  align-self: start;
+}
+
+.pl-audio-test__details h3 {
+  margin: 0 0 18px;
+  font-size: 16px;
+}
+
+.pl-audio-test__details dl {
+  margin: 0;
+}
+
+.pl-audio-test__details dl div {
+  display: grid;
+  gap: 3px;
+  padding: 12px 0;
+  border-bottom: 1px solid #eef2f7;
+}
+
+.pl-audio-test__details dt {
+  color: #94a3b8;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.pl-audio-test__details dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: #334155;
+  font-size: 13px;
+}
+
+.pl-audio-test__notice {
+  margin-top: 18px;
+  padding: 14px;
+  border-radius: 12px;
+  background: #eff6ff;
+  color: #475569;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.pl-audio-test__notice strong {
+  color: #1e40af;
+}
+
+.pl-audio-test__notice p {
+  margin: 8px 0 0;
+}
+
+.pl-audio-test__call {
+  display: grid;
+  gap: 8px;
+  margin-top: 18px;
+  padding-top: 18px;
+  border-top: 1px solid #eef2f7;
+}
+
+.pl-audio-test__call h3 {
+  margin: 0 0 2px;
+}
+
+.pl-audio-test__call label {
+  color: #64748b;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.pl-audio-test__call input {
+  width: 100%;
+  height: 38px;
+  box-sizing: border-box;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  padding: 0 10px;
+}
+
+.pl-audio-test__call button {
+  height: 38px;
+  border: 0;
+  border-radius: 8px;
+  background: #2563eb;
+  color: #fff;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.pl-audio-test__call button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.pl-audio-test__call p {
+  margin: 2px 0 0;
+  color: #475569;
+  font-size: 12px;
+}
+
+@media (max-width: 860px) {
+  .pl-audio-test {
+    grid-template-columns: 1fr;
+  }
+}

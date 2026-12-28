@@ -31,7 +31,8 @@ export type AppPage =
   | 'profile'
   | 'agent'
   | 'compliance'
-  | 'reports';
+  | 'reports'
+  | 'audio-test';
 
 interface AppSidebarProps {
   active: AppPage;
@@ -124,6 +125,15 @@ export default function AppSidebar({ active }: AppSidebarProps) {
           >
             <Settings2 size={17} strokeWidth={1.8} aria-hidden="true" />
             {!collapsed && <span>Test AI</span>}
+          </Link>
+          <Link
+            className={`app-sidebar__link${active === 'audio-test' ? ' app-sidebar__link--active' : ''}`}
+            to="/audio-test"
+            aria-current={active === 'audio-test' ? 'page' : undefined}
+            title={collapsed ? 'Test audio' : undefined}
+          >
+            <Phone size={17} strokeWidth={1.8} aria-hidden="true" />
+            {!collapsed && <span>Test audio</span>}
           </Link>
           {!collapsed && (
             <div className="app-sidebar__plan">

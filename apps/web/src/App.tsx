@@ -16,6 +16,7 @@ import ProfilePage from './pages/ProfilePage';
 import AgentPage from './pages/AgentPage';
 import CompliancePage from './pages/CompliancePage';
 import ReportsPage from './pages/ReportsPage';
+import AudioTestPage from './pages/AudioTestPage';
 
 export default function App() {
   return (
@@ -51,6 +52,10 @@ export default function App() {
       <Route
         path="/ai-test"
         element={localStorage.getItem('accessToken') ? <AiTestPage /> : <Navigate to="/login" replace />}
+      />
+      <Route
+        path="/audio-test"
+        element={localStorage.getItem('accessToken') ? <AudioTestPage /> : <Navigate to="/login" replace />}
       />
       <Route
         path="/team"
