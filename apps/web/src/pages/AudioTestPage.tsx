@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Pause, Play, RotateCcw, Volume2 } from 'lucide-react';
+import { Download, Pause, Play, RotateCcw, Volume2 } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import InternalLayout from '../components/InternalLayout';
 import { apiRequest } from '../lib/api';
@@ -90,6 +90,8 @@ export default function AudioTestPage() {
   const [batchRunning, setBatchRunning] = useState(false);
   const [batchError, setBatchError] = useState('');
   const [batchMessage, setBatchMessage] = useState('');
+  const [exportingBatch, setExportingBatch] = useState(false);
+  const [exportError, setExportError] = useState('');
   const batchesQuery = useQuery({
     queryKey: ['audio-test-batches'],
     queryFn: () => apiRequest<AudioTestBatchSummary[]>('/providers/plivo/test-call-batches'),
@@ -228,6 +230,32 @@ export default function AudioTestPage() {
   function selectBatch(batchId: string) {
     setSelectedBatchId(batchId);
     localStorage.setItem(selectedBatchStorageKey, batchId);
+    setExportError('');
+  }
+
+  async function downloadBatchLogs() {
+    const batch = batchQuery.data;
+    if (!batch) return;
+
+    setExportingBatch(true);
+    setExportError('');
+    try {
+      const { createAudioTestWorkbook } = await import('../lib/audio-test-export');
+      const workbook = createAudioTestWorkbook(batch);
+      const buffer = await workbook.xlsx.writeBuffer();
+      const url = URL.createObjectURL(new Blob([new Uint8Array(buffer)], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `audio-test-batch-${batch.createdAt.slice(0, 10)}-${batch.id.slice(0, 8)}.xlsx`;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      setExportError(error instanceof Error ? error.message : 'Unable to create the Excel file.');
+    } finally {
+      setExportingBatch(false);
+    }
   }
 
   return (
@@ -360,22 +388,34 @@ export default function AudioTestPage() {
             <h3>Call logs</h3>
             <p>Provider status and event history are saved for each number.</p>
           </div>
-          {batchesQuery.data && batchesQuery.data.length > 0 && (
-            <label>
-              <span>Batch</span>
-              <select
-                value={selectedBatchId ?? ''}
-                onChange={(event) => selectBatch(event.target.value)}
-              >
-                {batchesQuery.data.map((batch) => (
-                  <option key={batch.id} value={batch.id}>
-                    {formatDateTime(batch.createdAt)} · {batch.totalCalls} numbers · {statusLabel(batch.status)}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
+          <div className="pl-audio-test__history-actions">
+            {batchesQuery.data && batchesQuery.data.length > 0 && (
+              <label>
+                <span>Batch</span>
+                <select
+                  value={selectedBatchId ?? ''}
+                  onChange={(event) => selectBatch(event.target.value)}
+                >
+                  {batchesQuery.data.map((batch) => (
+                    <option key={batch.id} value={batch.id}>
+                      {formatDateTime(batch.createdAt)} · {batch.totalCalls} numbers · {statusLabel(batch.status)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <button
+              className="pl-audio-test__export-button"
+              type="button"
+              onClick={() => void downloadBatchLogs()}
+              disabled={!batchQuery.data?.calls.length || batchQuery.isLoading || exportingBatch}
+            >
+              <Download size={15} />
+              {exportingBatch ? 'Preparing Excel...' : 'Download Excel'}
+            </button>
+          </div>
         </div>
+        {exportError && <p className="pl-audio-test__error" role="alert">{exportError}</p>}
         {batchesQuery.isLoading && <p>Loading saved batches...</p>}
         {batchesQuery.error && <p className="pl-audio-test__error" role="alert">{batchesQuery.error.message}</p>}
         {!batchesQuery.isLoading && batchesQuery.data?.length === 0 && <p>No audio test calls yet.</p>}
