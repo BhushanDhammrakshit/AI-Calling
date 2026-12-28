@@ -145,7 +145,7 @@ export class ProvidersController {
 
     const terminal = terminalStatuses.includes(status);
     const answered = ['IN_PROGRESS', 'COMPLETED'].includes(status);
-    const durationValue = this.readValue(body, 'BillDuration', 'Duration', 'duration');
+    const durationValue = this.readValue(body, 'Duration', 'duration', 'BillDuration');
     const duration = durationValue ? Number(durationValue) : undefined;
     const call = await this.prisma.call.findFirst({
       where: { id: callId },

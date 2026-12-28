@@ -131,14 +131,15 @@ describe('AudioTestBatchesService', () => {
     await expect(service.recordProviderStatus('call-1', {
       CallUUID: 'provider-call-1',
       CallStatus: 'completed',
-      BillDuration: '4',
+      Duration: '7',
+      BillDuration: '30',
     })).resolves.toEqual({ received: true });
 
     expect(prisma.audioTestCall.updateMany).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({
         status: 'COMPLETED',
         providerCallId: 'provider-call-1',
-        durationSeconds: 4,
+        durationSeconds: 7,
       }),
     }));
     expect(prisma.audioTestCallEvent.create).toHaveBeenCalledWith(expect.objectContaining({

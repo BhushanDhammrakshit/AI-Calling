@@ -237,4 +237,42 @@ describe('ProvidersController', () => {
       }),
     }));
   });
+
+  it('uses actual call duration instead of billed duration', async () => {
+    const prisma = {
+      call: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 'call-1',
+          tenantId: 'tenant-1',
+          campaignId: null,
+        }),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+    };
+    const path = '/api/providers/plivo/callback?callId=call-1';
+    const nonce = 'duration-nonce';
+    const body = {
+      CallUUID: 'provider-call-1',
+      CallStatus: 'completed',
+      Duration: '7',
+      BillDuration: '30',
+    };
+    const signature = signV3(
+      `https://api.example.com${path}`,
+      nonce,
+      'test-auth-token',
+      body,
+    );
+    const controller = new ProvidersController(prisma as never);
+    const request = requestWithHeaders(path, {
+      'x-plivo-signature-v3': signature,
+      'x-plivo-signature-v3-nonce': nonce,
+    });
+
+    await controller.callback(request, 'call-1', body);
+
+    expect(prisma.call.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ durationSeconds: 7 }),
+    }));
+  });
 });

@@ -187,7 +187,7 @@ export class AudioTestBatchesService {
     });
     if (!call) throw new NotFoundException('Audio test call not found');
 
-    const durationValue = this.readValue(body, 'BillDuration', 'Duration', 'duration');
+    const durationValue = this.readValue(body, 'Duration', 'duration', 'BillDuration');
     const duration = durationValue ? Number(durationValue) : undefined;
     const providerDetail = this.readValue(body, 'HangupCauseName', 'HangupCause', 'Error');
     const statusDetail = `Plivo reported ${rawStatus}${providerDetail ? `: ${providerDetail}` : '.'}`;
