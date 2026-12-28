@@ -112,6 +112,7 @@ describe('AgentStream transcript turns', () => {
   });
 
   it('filters low-confidence and unsupported-language transcripts but keeps short answers', () => {
+    expect(isTranscriptAcceptable('', undefined, 'en-IN')).toBe(false);
     expect(isTranscriptAcceptable('background noise', 0.2, 'hi-IN')).toBe(false);
     expect(isTranscriptAcceptable('some English phrase', 0.9, 'fr-FR')).toBe(false);
     expect(isTranscriptAcceptable('yes', 0.9, 'en-IN')).toBe(true);

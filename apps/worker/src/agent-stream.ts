@@ -1538,6 +1538,14 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
       let vadSpeechStartedAt = 0;
       let vadSpeechEndedAt = 0;
       let briefInterruptionPromptPending = false;
+      let awaitingBriefInterruptionTranscript = false;
+      let briefInterruptionTranscript: {
+        text: string;
+        confidence?: number;
+        languageCode?: string;
+        timestamp: string;
+        speechDurationMs?: number;
+      } | undefined;
       let skipGreetingFollowUp = false;
       let processDeferredTranscript = () => {};
       let promptAfterBriefInterruption = () => {};
@@ -2560,6 +2568,44 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           });
       };
 
+      const considerBriefInterruptionTranscript = (transcript: {
+        text: string;
+        confidence?: number;
+        languageCode?: string;
+        timestamp: string;
+        speechDurationMs?: number;
+      }) => {
+        if (!awaitingBriefInterruptionTranscript) return;
+        briefInterruptionTranscript = briefInterruptionTranscript
+          ? {
+              ...briefInterruptionTranscript,
+              text: mergeTranscriptFragments(briefInterruptionTranscript.text, transcript.text),
+              confidence: transcript.confidence === undefined
+                ? briefInterruptionTranscript.confidence
+                : briefInterruptionTranscript.confidence === undefined
+                  ? transcript.confidence
+                  : Math.min(briefInterruptionTranscript.confidence, transcript.confidence),
+              languageCode: transcript.languageCode ?? briefInterruptionTranscript.languageCode,
+              timestamp: transcript.timestamp,
+            }
+          : transcript;
+        if (!isTranscriptAcceptable(
+          briefInterruptionTranscript.text,
+          briefInterruptionTranscript.confidence,
+          briefInterruptionTranscript.languageCode,
+        )) return;
+
+        awaitingBriefInterruptionTranscript = false;
+        briefInterruptionTranscript = undefined;
+        if (greetingTranscriptGate.isPlaying) skipGreetingFollowUp = true;
+        briefInterruptionPromptPending = true;
+        logStreamTiming('voice_brief_interruption_transcript_accepted');
+        if (!aiReplyActive) {
+          briefInterruptionPromptPending = false;
+          promptAfterBriefInterruption();
+        }
+      };
+
       const transcriptBuffer = new TranscriptTurnBuffer((text) => {
         const confidence = pendingTranscriptConfidence;
         const languageCode = pendingTranscriptLanguage;
@@ -2577,7 +2623,11 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           vadSpeechEndedAt = 0;
         }
         const transcript = { text, confidence, languageCode, timestamp, speechDurationMs };
-        dispatchTranscript(transcript);
+        if (awaitingBriefInterruptionTranscript) {
+          considerBriefInterruptionTranscript(transcript);
+        } else {
+          dispatchTranscript(transcript);
+        }
       });
 
       startGreeting = () => {
@@ -2813,6 +2863,8 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           vadSpeechSeen = true;
           vadSpeechStartedAt = Date.now();
           vadSpeechEndedAt = 0;
+          awaitingBriefInterruptionTranscript = false;
+          briefInterruptionTranscript = undefined;
           interruptedSpeechTracker.onSpeechStarted(aiSpeaking || aiReplyActive);
           bargeInDetector.speechStarted(aiSpeaking);
           logStreamTiming('sarvam_speech_started');
@@ -2832,18 +2884,12 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
             speechDurationMs,
           });
           if (briefInterruption) {
-            if (greetingTranscriptGate.isPlaying) skipGreetingFollowUp = true;
+            awaitingBriefInterruptionTranscript = true;
+            briefInterruptionTranscript = undefined;
+            const deferredTranscript = deferredTranscriptWhileAiSpeaking;
             deferredTranscriptWhileAiSpeaking = undefined;
-            transcriptBuffer.clear();
-            pendingTranscriptConfidence = undefined;
-            pendingTranscriptLanguage = undefined;
-            pendingTranscriptTimestamp = '';
-            briefInterruptionPromptPending = true;
-            logStreamTiming('voice_brief_interruption_ignored', { speechDurationMs });
-            if (!aiReplyActive) {
-              briefInterruptionPromptPending = false;
-              promptAfterBriefInterruption();
-            }
+            if (deferredTranscript) considerBriefInterruptionTranscript(deferredTranscript);
+            transcriptBuffer.flush();
           } else {
             transcriptBuffer.flush();
             if (!aiReplyActive) processDeferredTranscript();
@@ -2859,7 +2905,10 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           && typeof data.transcript === 'string'
           && data.transcript.trim()
         ) {
-          if (interruptedSpeechTracker.shouldIgnoreTranscript()) {
+          if (
+            interruptedSpeechTracker.shouldIgnoreTranscript()
+            && !awaitingBriefInterruptionTranscript
+          ) {
             transcriptBuffer.clear();
             pendingTranscriptConfidence = undefined;
             pendingTranscriptLanguage = undefined;
