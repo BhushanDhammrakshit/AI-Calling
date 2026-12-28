@@ -68,7 +68,7 @@ async function start() {
     throw error;
   }
 
-  const worker = createCallWorker(connection, prisma);
+  const worker = createCallWorker(connection, prisma, { agentStreamInSameProcess: true });
   const agentStream = startAgentStreamServer(connection, prisma);
 
   worker.on('failed', (job, error) => {

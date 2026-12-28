@@ -6,7 +6,8 @@
     "build": "tsc",
     "start": "node dist/main.js",
     "start:dev": "tsx watch src/main.ts",
-    "simulate:call": "tsx src/simulate-call.ts"
+    "simulate:call": "tsx src/simulate-call.ts",
+    "simulate:voice": "tsx src/simulate-voice-pipeline.ts"
   },
   "dependencies": {
     "@ai-calling/payment-workflow": "0.1.0",

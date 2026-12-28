@@ -66,6 +66,8 @@ Campaigns can be started manually 24 hours a day. Call recording is disabled; au
 
 Deploy the root `render.yaml` blueprint as a **Web Service**. It builds `apps/worker/Dockerfile` and uses Render's `PORT`; set `AGENTSTREAM_PUBLIC_URL` to the resulting public `wss://<service>.onrender.com/agent` URL. Configure `DATABASE_URL`, a reachable managed `REDIS_URL` (never localhost), `API_PUBLIC_URL`, `AGENTSTREAM_SECRET`, the three `PLIVO_*` values, and `SARVAM_API_KEY` in Render's environment. Set `WORKER_REGION` and `REDIS_REGION` to the deployed regions; the worker logs a warning when the values are missing or differ. Keep Redis and the AgentStream worker co-located to avoid cross-region call-context latency. Apply pending database migrations (including `20261216100000_add_tenant_stt_language` and `20261216140000_call_ai_turn_logs`) before deploying. Keep `SARVAM_STT_MODE=legacy` when realtime STT access is unavailable; set it to `realtime` only for an account authorized for that endpoint. Choose `auto`, `mr-IN`, `hi-IN`, or `en-IN` per tenant under Business Profile → Speech recognition language. Leave `SARVAM_STT_DUMP_AUDIO=false` except for temporary audio debugging.
 
+The default worker entry point starts the call worker and AgentStream in the same process, so it can reuse the in-memory STT prewarm socket. If you split those services into separate processes, do not enable `agentStreamInSameProcess` when creating the call worker; the prewarm registry is process-local and cannot be shared through Redis.
+
 ## Environment variables
 
 | Variable | Purpose |
@@ -90,6 +92,7 @@ Deploy the root `render.yaml` blueprint as a **Web Service**. It builds `apps/wo
 | `SARVAM_API_KEY` | Sarvam subscription key for live speech and chat |
 | `SARVAM_STT_MODE` | `legacy` or `realtime`; defaults to `legacy` |
 | `SARVAM_STT_LANGUAGE_CODE` | Fallback STT language (`auto`, `unknown`, `mr-IN`, etc.); tenant profile setting takes precedence |
+| `SARVAM_TTS_MODEL`, `SARVAM_TTS_SPEAKER` | TTS model and compatible speaker; defaults to `bulbul:v4-flash` and `shubh_enhi_ads` |
 | `SARVAM_STT_DUMP_AUDIO` | Set to `true` to save decoded 16 kHz PCM as per-call WAV files |
 | `SARVAM_STT_AUDIO_DUMP_DIR` | Optional directory for STT WAV debug files |
 | `SARVAM_CHAT_MAX_TOKENS` | Sarvam chat output-token limit; defaults to `1200` |

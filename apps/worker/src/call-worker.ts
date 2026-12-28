@@ -3,8 +3,17 @@ import { Job, Worker } from 'bullmq';
 import { createHmac } from 'crypto';
 import { performance } from 'node:perf_hooks';
 import IORedis from 'ioredis';
-import { discardPrewarmedCallStt, prepareSpeech, prewarmCallStt } from './agent-stream';
-import { buildCallOpeningText, buildPaymentCallDateContext } from './voice-dialogue';
+import {
+  discardPrewarmedCallStt,
+  prepareSpeech,
+  prewarmCallStt,
+  SarvamTtsSession,
+} from './agent-stream';
+import {
+  buildCallOpeningSegments,
+  buildCallOpeningText,
+  buildPaymentCallDateContext,
+} from './voice-dialogue';
 
 export interface CallJobData {
   callId: string;
@@ -27,8 +36,10 @@ export interface CallJobData {
 export interface AgentCallContext extends CallJobData {
   tenantSttLanguageCode?: string;
   preparedGreeting?: {
-    text: string;
-    audioBase64: string;
+    identityText: string;
+    identityAudioBase64: string;
+    followUpText: string;
+    followUpAudioBase64: string;
   };
 }
 
@@ -112,7 +123,12 @@ async function completeCampaignIfFinished(
   }
 }
 
-async function placeCall(job: Job<CallJobData>, prisma: PrismaClient, redis: IORedis) {
+async function placeCall(
+  job: Job<CallJobData>,
+  prisma: PrismaClient,
+  redis: IORedis,
+  agentStreamInSameProcess = false,
+) {
   const data = job.data;
   const callStartedAt = performance.now();
   const logCallTiming = (event: string, details: Record<string, unknown> = {}) => {
@@ -163,7 +179,13 @@ async function placeCall(job: Job<CallJobData>, prisma: PrismaClient, redis: IOR
     paymentStatus: call.customer.paymentStatus,
     preferredLanguage: call.customer.preferredLanguage,
   };
-  prewarmCallStt(call.id, context);
+  if (agentStreamInSameProcess) {
+    prewarmCallStt(call.id, context);
+  } else {
+    logCallTiming('sarvam_stt_preconnect_skipped', {
+      reason: 'agent_stream_not_shared_in_process',
+    });
+  }
   const greetingPrebuildStartedAt = performance.now();
   logCallTiming('call_greeting_prebuild_started');
   try {
@@ -180,19 +202,45 @@ async function placeCall(job: Job<CallJobData>, prisma: PrismaClient, redis: IOR
       timeZone,
       extensionLimitDays,
     );
-    const greetingText = buildGreetingText({
+    const greetingSegments = buildCallOpeningSegments({
       ...context,
       daysOverdue: dateContext.daysOverdue,
     });
-    const greetingAudio = await prepareSpeech(greetingText, context.language);
-    if (!greetingAudio.length) throw new Error('TTS returned empty greeting audio');
+    const ttsSession = new SarvamTtsSession(context.language);
+    let identityAudio: Buffer;
+    let followUpAudio: Buffer;
+    try {
+      await ttsSession.start();
+      const producePreparedSpeech = (
+        text: string,
+        _language: string,
+        onAudio: (audio: Buffer, final: boolean) => Promise<void>,
+      ) => ttsSession.speak(text, onAudio);
+      identityAudio = await prepareSpeech(
+        greetingSegments.identity,
+        context.language,
+        producePreparedSpeech,
+      );
+      followUpAudio = await prepareSpeech(
+        greetingSegments.followUp,
+        context.language,
+        producePreparedSpeech,
+      );
+    } finally {
+      ttsSession.close();
+    }
+    if (!identityAudio.length || !followUpAudio.length) {
+      throw new Error('TTS returned empty greeting audio');
+    }
     context.preparedGreeting = {
-      text: greetingText,
-      audioBase64: greetingAudio.toString('base64'),
+      identityText: greetingSegments.identity,
+      identityAudioBase64: identityAudio.toString('base64'),
+      followUpText: greetingSegments.followUp,
+      followUpAudioBase64: followUpAudio.toString('base64'),
     };
     logCallTiming('call_greeting_prebuild_completed', {
       durationMs: Math.round(performance.now() - greetingPrebuildStartedAt),
-      audioBytes: greetingAudio.length,
+      audioBytes: identityAudio.length + followUpAudio.length,
     });
   } catch (error) {
     console.error(JSON.stringify({
@@ -223,6 +271,7 @@ async function placeCall(job: Job<CallJobData>, prisma: PrismaClient, redis: IOR
     });
     const authId = requiredEnv('PLIVO_AUTH_ID');
     const endpoint = `https://api.plivo.com/v1/Account/${encodeURIComponent(authId)}/Call/`;
+    // Synchronous machine detection delays answer; use machine_detection_url if voicemail detection is needed.
     const body = new URLSearchParams({
       from: requiredEnv('PLIVO_CALLER_ID'),
       to: normalizeIndianNumber(context.mobileNumber),
@@ -234,7 +283,6 @@ async function placeCall(job: Job<CallJobData>, prisma: PrismaClient, redis: IOR
       ring_method: 'POST',
       hangup_url: makeProviderCallbackUrl('/api/providers/plivo/callback', call.id),
       hangup_method: 'POST',
-      machine_detection: 'true',
     });
     const credentials = Buffer.from(
       `${authId}:${requiredEnv('PLIVO_AUTH_TOKEN')}`,
@@ -304,10 +352,14 @@ async function placeCall(job: Job<CallJobData>, prisma: PrismaClient, redis: IOR
   });
 }
 
-export function createCallWorker(connection: IORedis, prisma: PrismaClient): Worker<CallJobData> {
+export function createCallWorker(
+  connection: IORedis,
+  prisma: PrismaClient,
+  options: { agentStreamInSameProcess?: boolean } = {},
+): Worker<CallJobData> {
   return new Worker<CallJobData>(
     'campaign-processing',
-    (job) => placeCall(job, prisma, connection),
+    (job) => placeCall(job, prisma, connection, options.agentStreamInSameProcess),
     { connection, concurrency: 1 },
   );
 }

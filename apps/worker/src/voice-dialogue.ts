@@ -1,5 +1,7 @@
 export const MAX_UNPRODUCTIVE_TURNS = 3;
 export const TRANSCRIPT_DEBOUNCE_MS = 800;
+export const GREETING_RESPONSE_PAUSE_MS = 1500;
+export const BARGE_IN_THRESHOLD_MS = 300;
 
 export function mergeTranscriptFragments(
   current: string,
@@ -100,6 +102,91 @@ export class InitialGreetingTranscriptGate<T> {
   }
 }
 
+export class BargeInDetector {
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private speechGeneration = 0;
+
+  constructor(
+    private readonly onBargeIn: () => void,
+    private readonly thresholdMs = BARGE_IN_THRESHOLD_MS,
+  ) {}
+
+  speechStarted(aiSpeaking: boolean): void {
+    if (!aiSpeaking || this.timer) return;
+    const speechGeneration = ++this.speechGeneration;
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      if (speechGeneration === this.speechGeneration) this.onBargeIn();
+    }, this.thresholdMs);
+  }
+
+  speechEnded(): void {
+    this.speechGeneration += 1;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = undefined;
+  }
+
+  clear(): void {
+    this.speechEnded();
+  }
+}
+
+export function invalidateSpeechGeneration(
+  aiSpeaking: boolean,
+  generation: number,
+  clearAudio: () => void,
+): number {
+  if (!aiSpeaking) return generation;
+  clearAudio();
+  return generation + 1;
+}
+
+export class PlaybackCheckpointTracker {
+  private readonly pending = new Map<string, (played: boolean) => void>();
+
+  register(name: string, resolve: (played: boolean) => void): void {
+    this.pending.set(name, resolve);
+  }
+
+  resolve(name: string, played: boolean): boolean {
+    const resolve = this.pending.get(name);
+    if (!resolve) return false;
+    this.pending.delete(name);
+    resolve(played);
+    return true;
+  }
+
+  resolveAll(played: boolean): void {
+    for (const name of this.pending.keys()) this.resolve(name, played);
+  }
+}
+
+const greetingWords = new Set([
+  'hello',
+  'हॅलो',
+  'हेलो',
+  'हैलो',
+  'नमस्कार',
+  'नमस्ते',
+]);
+
+export function isGreetingOnlyTranscript(text: string): boolean {
+  const words = text.normalize('NFC').toLocaleLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
+  return words.length > 0 && words.every((word) => greetingWords.has(word));
+}
+
+export function isEchoLikeOrTooShortTranscript(text: string, spokenText: string): boolean {
+  const normalize = (value: string) => value
+    .normalize('NFC')
+    .toLocaleLowerCase()
+    .match(/[\p{L}\p{M}\p{N}]+/gu)
+    ?.join(' ') ?? '';
+  const transcript = normalize(text);
+  if (transcript.length < 2) return true;
+  const spoken = normalize(spokenText);
+  return transcript.length >= 8 && spoken.includes(transcript);
+}
+
 function dateKeyInTimeZone(value: Date, timeZone: string): string {
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone,
@@ -170,24 +257,31 @@ const supportedSttLanguages = new Set([
 
 const shortValidAnswers = /^(?:ok|okay|yes|yeah|yep|no|speaking|correct|हो|होय|हां|हाँ|नाही|नाय|બરાબર|ஆம்|అవును|ಹೌದು|হ্যাঁ)$/i;
 
-export function buildCallOpeningText(context: {
+export interface CallOpeningContext {
   customerName: string;
   businessName: string;
   language: string;
   pendingAmount: string | null;
   daysOverdue?: number | null;
-}): string {
+}
+
+export interface CallOpeningSegments {
+  identity: string;
+  followUp: string;
+}
+
+export function buildCallOpeningSegments(context: CallOpeningContext): CallOpeningSegments {
   const firstName = context.customerName.trim().split(/\s+/)[0] || 'there';
   const amount = context.pendingAmount;
   const openings: Record<string, string> = {
-    English: `Hello ${firstName}, this is ${context.businessName} calling about your account.`,
-    Hindi: `नमस्ते ${firstName} जी, मैं ${context.businessName} से आपके खाते के बारे में बात कर रहा हूँ।`,
-    Marathi: `नमस्कार ${firstName}जी, मी ${context.businessName} मधून तुमच्या खात्याबद्दल बोलत आहे.`,
-    Gujarati: `નમસ્તે ${firstName}જી, હું ${context.businessName}થી તમારા ખાતા વિશે વાત કરું છું.`,
-    Tamil: `வணக்கம் ${firstName}, நான் ${context.businessName}-இலிருந்து உங்கள் கணக்கு பற்றி பேசுகிறேன்.`,
-    Telugu: `నమస్కారం ${firstName}, నేను ${context.businessName} నుండి మీ ఖాతా గురించి మాట్లాడుతున్నాను.`,
-    Kannada: `ನಮಸ್ಕಾರ ${firstName}, ನಾನು ${context.businessName}ನಿಂದ ನಿಮ್ಮ ಖಾತೆಯ ಬಗ್ಗೆ ಮಾತನಾಡುತ್ತಿದ್ದೇನೆ.`,
-    Bengali: `নমস্কার ${firstName}, আমি ${context.businessName} থেকে আপনার অ্যাকাউন্টের বিষয়ে বলছি।`,
+    English: `Hello ${firstName}, this is ${context.businessName} calling.`,
+    Hindi: `नमस्ते ${firstName} जी, मैं ${context.businessName} से बोल रहा हूँ।`,
+    Marathi: `नमस्कार ${firstName}जी, मी ${context.businessName} मधून बोलत आहे.`,
+    Gujarati: `નમસ્તે ${firstName}જી, હું ${context.businessName}થી બોલું છું.`,
+    Tamil: `வணக்கம் ${firstName}, நான் ${context.businessName}-இலிருந்து பேசுகிறேன்.`,
+    Telugu: `నమస్కారం ${firstName}, నేను ${context.businessName} నుండి మాట్లాడుతున్నాను.`,
+    Kannada: `ನಮಸ್ಕಾರ ${firstName}, ನಾನು ${context.businessName}ನಿಂದ ಮಾತನಾಡುತ್ತಿದ್ದೇನೆ.`,
+    Bengali: `নমস্কার ${firstName}, আমি ${context.businessName} থেকে বলছি।`,
   };
   const amountSentences: Record<string, string> = {
     English: amount ? `Your pending balance is ${amount} rupees.` : '',
@@ -213,11 +307,18 @@ export function buildCallOpeningText(context: {
     Kannada: 'ನೀವು ಯಾವಾಗ ಪಾವತಿಸಬಹುದು?',
     Bengali: 'আপনি কবে পেমেন্ট করতে পারবেন?',
   };
-  return [
-    openings[context.language] ?? openings.English,
+  return {
+    identity: openings[context.language] ?? openings.English,
+    followUp: [
     amountSentences[context.language] ?? amountSentences.English,
     questions[context.language] ?? questions.English,
-  ].filter(Boolean).join(' ');
+    ].filter(Boolean).join(' '),
+  };
+}
+
+export function buildCallOpeningText(context: CallOpeningContext): string {
+  const segments = buildCallOpeningSegments(context);
+  return [segments.identity, segments.followUp].filter(Boolean).join(' ');
 }
 
 export function isTranscriptAcceptable(
@@ -242,8 +343,9 @@ export function isWrongRecipientResponse(text: string): boolean {
 export function advanceUnproductiveTurns(
   current: number,
   productive: boolean,
+  exempt = false,
 ): number {
-  return productive ? 0 : current + 1;
+  return exempt ? current : productive ? 0 : current + 1;
 }
 
 export async function finishCallAfterSpeech(

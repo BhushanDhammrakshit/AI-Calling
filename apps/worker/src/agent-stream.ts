@@ -1,11 +1,12 @@
 import { createHmac, timingSafeEqual } from 'crypto';
 import { mkdir, writeFile } from 'fs/promises';
+import type { ClientRequest, IncomingMessage } from 'node:http';
 import { performance } from 'node:perf_hooks';
 import path from 'path';
 import { CallAiTurnSource, CallOutcome, CallStatus, PrismaClient } from '@prisma/client';
 import IORedis from 'ioredis';
 import { SarvamAIClient, type SarvamAI } from 'sarvamai';
-import WebSocket, { RawData, WebSocketServer } from 'ws';
+import { RawData, WebSocket, WebSocketServer } from 'ws';
 import {
   applyConversationTurn,
   buildSystemPrompt,
@@ -19,13 +20,20 @@ import type { AgentCallContext } from './call-worker';
 import { finalizeCallOutcome } from './call-outcomes';
 import {
   advanceUnproductiveTurns,
-  buildCallOpeningText,
+  BargeInDetector,
+  buildCallOpeningSegments,
   buildPaymentCallDateContext,
   finishCallAfterSpeech,
+  GREETING_RESPONSE_PAUSE_MS,
   InitialGreetingTranscriptGate,
+  invalidateSpeechGeneration,
+  isEchoLikeOrTooShortTranscript,
+  isGreetingOnlyTranscript,
   isTranscriptAcceptable,
   isWrongRecipientResponse,
   MAX_UNPRODUCTIVE_TURNS,
+  mergeTranscriptFragments,
+  PlaybackCheckpointTracker,
   TranscriptTurnBuffer,
 } from './voice-dialogue';
 
@@ -33,6 +41,7 @@ interface PlivoEvent {
   event?: string;
   start?: { streamId?: string };
   media?: { payload?: string };
+  name?: string;
 }
 
 interface PlivoMessageSource {
@@ -83,10 +92,31 @@ interface SarvamTtsEvent {
   };
 }
 
+interface SarvamTtsSocket {
+  readyState: number;
+  send(data: string, callback?: (error?: Error) => void): void;
+  ping(data?: unknown, mask?: boolean, callback?: (error?: Error) => void): void;
+  close(): void;
+  terminate(): void;
+  on(event: 'open', listener: () => void): this;
+  on(event: 'message', listener: (raw: RawData) => void): this;
+  on(event: 'error', listener: (error: Error) => void): this;
+  on(event: 'unexpected-response', listener: (request: ClientRequest, response: IncomingMessage) => void): this;
+  on(event: 'close', listener: (code: number, reason: Buffer) => void): this;
+}
+
+type SarvamTtsSocketFactory = (url: URL, apiKey: string) => SarvamTtsSocket;
+
 interface ChatMessage {
   role: 'system' | 'user' | 'assistant';
   content: string;
 }
+
+type SpeechAudioProducer = (
+  text: string,
+  language: string,
+  onAudio: (audio: Buffer, final: boolean) => Promise<void>,
+) => Promise<void>;
 
 interface ChatRequestConfig {
   model: string;
@@ -320,10 +350,38 @@ function noResponseFarewell(language: string): string {
   return messages[language] ?? messages.English;
 }
 
-export const PLIVO_AUDIO_CHUNK_BYTES = 160;
+export const PLIVO_AUDIO_CHUNK_BYTES = 1600;
 export const PLIVO_SAMPLE_RATE = 8000;
 export const SARVAM_STT_SAMPLE_RATE = 16000;
-export const SARVAM_TTS_SAMPLE_RATE = 24000;
+export const SARVAM_STT_BATCH_BYTES = SARVAM_STT_SAMPLE_RATE * 2 / 10;
+
+export class Pcm16AudioBatcher {
+  private pending = Buffer.alloc(0);
+
+  constructor(private readonly batchBytes = SARVAM_STT_BATCH_BYTES) {
+    if (!Number.isInteger(batchBytes) || batchBytes < 2 || batchBytes % 2 !== 0) {
+      throw new Error('PCM16 batch size must be an even positive integer');
+    }
+  }
+
+  add(frame: Buffer): Buffer[] {
+    if (frame.length % 2 !== 0) throw new Error('PCM16 audio length must be even');
+    this.pending = Buffer.concat([this.pending, frame]);
+    const batches: Buffer[] = [];
+    while (this.pending.length >= this.batchBytes) {
+      batches.push(this.pending.subarray(0, this.batchBytes));
+      this.pending = this.pending.subarray(this.batchBytes);
+    }
+    return batches;
+  }
+
+  flush(): Buffer | undefined {
+    if (!this.pending.length) return undefined;
+    const pending = this.pending;
+    this.pending = Buffer.alloc(0);
+    return pending;
+  }
+}
 
 export function pcmToMulaw(pcm: Buffer): Buffer {
   const mulaw = Buffer.allocUnsafe(Math.floor(pcm.length / 2));
@@ -398,69 +456,6 @@ export function resamplePcm16(
   return output;
 }
 
-function readWavPcm16(audio: Buffer): { pcm: Buffer; sampleRate: number } | null {
-  if (
-    audio.length < 12
-    || audio.toString('ascii', 0, 4) !== 'RIFF'
-    || audio.toString('ascii', 8, 12) !== 'WAVE'
-  ) {
-    return null;
-  }
-
-  let format:
-    | { audioFormat: number; channels: number; sampleRate: number; bitsPerSample: number }
-    | undefined;
-  let data: Buffer | undefined;
-  let offset = 12;
-  while (offset + 8 <= audio.length) {
-    const chunkId = audio.toString('ascii', offset, offset + 4);
-    const chunkSize = audio.readUInt32LE(offset + 4);
-    const chunkStart = offset + 8;
-    const chunkEnd = chunkStart + chunkSize;
-    if (chunkEnd > audio.length) {
-      throw new Error('Sarvam TTS returned a truncated WAV file');
-    }
-
-    if (chunkId === 'fmt ' && chunkSize >= 16) {
-      format = {
-        audioFormat: audio.readUInt16LE(chunkStart),
-        channels: audio.readUInt16LE(chunkStart + 2),
-        sampleRate: audio.readUInt32LE(chunkStart + 4),
-        bitsPerSample: audio.readUInt16LE(chunkStart + 14),
-      };
-    } else if (chunkId === 'data' && !data) {
-      data = audio.subarray(chunkStart, chunkEnd);
-    }
-    offset = chunkEnd + (chunkSize % 2);
-  }
-
-  if (!format || !data) {
-    throw new Error('Sarvam TTS returned an invalid WAV file');
-  }
-  if (
-    format.audioFormat !== 1
-    || format.channels !== 1
-    || format.bitsPerSample !== 16
-    || format.sampleRate <= 0
-  ) {
-    throw new Error('Sarvam TTS WAV audio must be mono PCM16');
-  }
-  if (data.length % 2 !== 0) {
-    throw new Error('Sarvam TTS WAV audio has an invalid PCM16 length');
-  }
-  return { pcm: data, sampleRate: format.sampleRate };
-}
-
-export function prepareTtsPcm16(
-  audio: Buffer,
-  fallbackSampleRate: number,
-): Buffer {
-  const wav = readWavPcm16(audio);
-  const pcm = wav?.pcm ?? audio;
-  const sampleRate = wav?.sampleRate ?? fallbackSampleRate;
-  return resamplePcm16(pcm, sampleRate, PLIVO_SAMPLE_RATE);
-}
-
 export function pcm16ToWav(pcm: Buffer, sampleRate: number): Buffer {
   if (pcm.length % 2 !== 0) {
     throw new Error('PCM16 audio length must be even');
@@ -496,146 +491,286 @@ async function createSpeech(
   language: string,
   onAudio: (audio: Buffer, final: boolean) => Promise<void>,
 ): Promise<void> {
-  const apiKey = process.env.SARVAM_API_KEY;
-  if (!apiKey) throw new Error('SARVAM_API_KEY is not configured');
-  const model = process.env.SARVAM_TTS_MODEL ?? 'bulbul:v4-flash';
-  if (model !== 'bulbul:v4-flash' && model !== 'bulbul:v3') {
-    throw new Error('SARVAM_TTS_MODEL must be bulbul:v4-flash or bulbul:v3');
+  const session = new SarvamTtsSession(language);
+  try {
+    await session.speak(text, onAudio);
+  } finally {
+    session.close();
   }
-  const speaker = process.env.SARVAM_TTS_SPEAKER
-    ?? (model === 'bulbul:v4-flash' ? 'shubh_enhi_ads' : 'shubh');
-  if (
-    (model === 'bulbul:v4-flash' && !speaker.includes('_'))
-    || (model === 'bulbul:v3' && speaker.includes('_'))
-  ) {
-    throw new Error('SARVAM_TTS_SPEAKER is incompatible with SARVAM_TTS_MODEL');
-  }
-  const url = new URL('wss://api.sarvam.ai/text-to-speech/ws');
-  url.searchParams.set('model', model);
-  url.searchParams.set('send_completion_event', 'true');
-
-  return new Promise<void>((resolve, reject) => {
-    const socket = new WebSocket(url, {
-      headers: { 'Api-Subscription-Key': apiKey },
-    });
-    let pendingPcm = Buffer.alloc(0);
-    let audioProcessing = Promise.resolve();
-    let hasAudio = false;
-    let settled = false;
-    const timeout = setTimeout(() => {
-      fail(new Error('Sarvam TTS WebSocket timed out'));
-    }, 20_000);
-
-    const cleanup = () => {
-      clearTimeout(timeout);
-    };
-    const closeSocket = () => {
-      if (socket.readyState === WebSocket.OPEN) socket.close();
-      else socket.terminate();
-    };
-    const finish = (error?: Error) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      closeSocket();
-      if (error) {
-        reject(error);
-        return;
-      }
-      resolve();
-    };
-    const fail = (error: Error) => finish(error);
-
-    socket.on('open', () => {
-      try {
-        socket.send(JSON.stringify({
-          type: 'config',
-          data: {
-            language_code: languageCodes[language] ?? 'hi-IN',
-            speaker,
-            pace: 1,
-            speech_sample_rate: SARVAM_TTS_SAMPLE_RATE,
-            output_audio_codec: 'linear16',
-          },
-        }));
-        socket.send(JSON.stringify({
-          type: 'text',
-          data: { text: text.slice(0, 2500) },
-        }));
-        socket.send(JSON.stringify({ type: 'flush' }));
-      } catch (error) {
-        fail(error instanceof Error ? error : new Error('Sarvam TTS WebSocket request failed'));
-      }
-    });
-
-    socket.on('message', (raw) => {
-      let event: SarvamTtsEvent;
-      try {
-        event = parseJson<SarvamTtsEvent>(raw);
-      } catch {
-        fail(new Error('Sarvam TTS WebSocket returned invalid JSON'));
-        return;
-      }
-
-      if (event.type === 'audio' && event.data?.audio) {
-        const chunk = Buffer.from(event.data.audio, 'base64');
-        hasAudio = true;
-        pendingPcm = Buffer.concat([pendingPcm, chunk]);
-        const completeLength = pendingPcm.length - (pendingPcm.length % 2);
-        if (!completeLength) return;
-        const pcm = pendingPcm.subarray(0, completeLength);
-        pendingPcm = pendingPcm.subarray(completeLength);
-        try {
-          const mulaw = pcmToMulaw(prepareTtsPcm16(pcm, SARVAM_TTS_SAMPLE_RATE));
-          if (mulaw.length) {
-            audioProcessing = audioProcessing.then(() => onAudio(mulaw, false));
-          }
-        } catch (error) {
-          fail(error instanceof Error ? error : new Error('Sarvam TTS audio conversion failed'));
-        }
-      } else if (event.type === 'event' && event.data?.event_type === 'final') {
-        if (!hasAudio) {
-          fail(new Error('Sarvam TTS WebSocket response did not include audio'));
-          return;
-        }
-        if (pendingPcm.length) {
-          fail(new Error('Sarvam TTS returned an incomplete PCM16 audio chunk'));
-          return;
-        }
-        void audioProcessing
-          .then(() => onAudio(Buffer.alloc(0), true))
-          .then(() => finish())
-          .catch((error: unknown) => {
-            fail(error instanceof Error ? error : new Error('Sarvam TTS audio streaming failed'));
-          });
-      } else if (event.type === 'error') {
-        fail(new Error(event.data?.message ?? 'Sarvam TTS WebSocket returned an error'));
-      }
-    });
-
-    socket.on('error', (error) => {
-      fail(error instanceof Error ? error : new Error('Sarvam TTS WebSocket connection failed'));
-    });
-    socket.on('unexpected-response', (_request, response) => {
-      response.destroy();
-      fail(new Error(`Sarvam TTS WebSocket returned HTTP ${response.statusCode ?? 'unknown'}`));
-    });
-    socket.on('close', (code, reason) => {
-      if (!settled) {
-        fail(new Error(`Sarvam TTS WebSocket closed before completion (${code}: ${reason.toString()})`));
-      }
-    });
-  });
 }
 
-export async function prepareSpeech(text: string, language: string): Promise<Buffer> {
+export class SarvamTtsSession {
+  private readonly model: string;
+  private readonly speaker: string;
+  private socket: SarvamTtsSocket | undefined;
+  private opening: Promise<void> | undefined;
+  private activeSpeech: {
+    onAudio: (audio: Buffer, final: boolean) => Promise<void>;
+    resolve: () => void;
+    reject: (error: Error) => void;
+    audioProcessing: Promise<void>;
+    timeout: ReturnType<typeof setTimeout>;
+    hasAudio: boolean;
+  } | undefined;
+  private pingTimer: ReturnType<typeof setInterval> | undefined;
+  private reconnectUsed = false;
+  private closed = false;
+
+  constructor(
+    private readonly language: string,
+    private readonly socketFactory: SarvamTtsSocketFactory = (url, apiKey) =>
+      new WebSocket(url, { headers: { 'Api-Subscription-Key': apiKey } }),
+  ) {
+    const apiKey = process.env.SARVAM_API_KEY;
+    if (!apiKey) throw new Error('SARVAM_API_KEY is not configured');
+    this.model = process.env.SARVAM_TTS_MODEL ?? 'bulbul:v4-flash';
+    if (this.model !== 'bulbul:v4-flash' && this.model !== 'bulbul:v3') {
+      throw new Error('SARVAM_TTS_MODEL must be bulbul:v4-flash or bulbul:v3');
+    }
+    this.speaker = process.env.SARVAM_TTS_SPEAKER
+      ?? (this.model === 'bulbul:v4-flash' ? 'shubh_enhi_ads' : 'shubh');
+    if (
+      (this.model === 'bulbul:v4-flash' && !this.speaker.includes('_'))
+      || (this.model === 'bulbul:v3' && this.speaker.includes('_'))
+    ) {
+      throw new Error('SARVAM_TTS_SPEAKER is incompatible with SARVAM_TTS_MODEL');
+    }
+  }
+
+  async start(): Promise<void> {
+    await this.ensureOpen();
+  }
+
+  async speak(
+    text: string,
+    onAudio: (audio: Buffer, final: boolean) => Promise<void>,
+  ): Promise<void> {
+    if (this.closed) throw new Error('Sarvam TTS session is closed');
+    let audioEmitted = false;
+    try {
+      await this.ensureOpen();
+      await this.sendSpeech(text, async (audio, final) => {
+        if (audio.length) audioEmitted = true;
+        await onAudio(audio, final);
+      });
+    } catch (error) {
+      if (audioEmitted || this.reconnectUsed || this.closed) throw error;
+      this.reconnectUsed = true;
+      this.closeSocket();
+      await this.ensureOpen();
+      await this.sendSpeech(text, onAudio);
+    }
+  }
+
+  close(): void {
+    this.closed = true;
+    this.closeSocket();
+  }
+
+  private ensureOpen(): Promise<void> {
+    if (this.closed) return Promise.reject(new Error('Sarvam TTS session is closed'));
+    if (this.socket?.readyState === WebSocket.OPEN) return Promise.resolve();
+    if (this.opening) return this.opening;
+
+    this.opening = this.openSocket().finally(() => {
+      this.opening = undefined;
+    });
+    return this.opening;
+  }
+
+  private openSocket(): Promise<void> {
+    const apiKey = process.env.SARVAM_API_KEY;
+    if (!apiKey) return Promise.reject(new Error('SARVAM_API_KEY is not configured'));
+    const url = new URL('wss://api.sarvam.ai/text-to-speech/ws');
+    url.searchParams.set('model', this.model);
+    url.searchParams.set('send_completion_event', 'true');
+    const socket = this.socketFactory(url, apiKey);
+    this.socket = socket;
+
+    return new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const fail = (error: Error) => {
+        if (settled) return;
+        settled = true;
+        this.handleSocketFailure(socket, error);
+        reject(error);
+      };
+      socket.on('open', () => {
+        try {
+          socket.send(JSON.stringify({
+            type: 'config',
+            data: {
+              language_code: languageCodes[this.language] ?? 'hi-IN',
+              speaker: this.speaker,
+              pace: 1,
+              speech_sample_rate: PLIVO_SAMPLE_RATE,
+              output_audio_codec: 'mulaw',
+            },
+          }), (error) => {
+            if (settled) return;
+            if (error) {
+              fail(error);
+              return;
+            }
+            settled = true;
+            this.pingTimer = setInterval(() => {
+              if (socket.readyState !== WebSocket.OPEN) return;
+              socket.ping(undefined, undefined, (pingError) => {
+                if (pingError) this.handleSocketFailure(socket, pingError);
+              });
+            }, 25_000);
+            this.pingTimer.unref();
+            resolve();
+          });
+        } catch (error) {
+          fail(error instanceof Error ? error : new Error('Sarvam TTS configuration failed'));
+        }
+      });
+      socket.on('message', (raw) => this.handleMessage(socket, raw));
+      socket.on('error', (error) => {
+        const failure = error instanceof Error
+          ? error
+          : new Error('Sarvam TTS WebSocket connection failed');
+        if (!settled) fail(failure);
+        else this.handleSocketFailure(socket, failure);
+      });
+      socket.on('unexpected-response', (_request, response) => {
+        response.destroy();
+        const error = new Error(`Sarvam TTS WebSocket returned HTTP ${response.statusCode ?? 'unknown'}`);
+        if (!settled) fail(error);
+        else this.handleSocketFailure(socket, error);
+      });
+      socket.on('close', (code, reason) => {
+        const error = new Error(`Sarvam TTS WebSocket closed before completion (${code}: ${reason.toString()})`);
+        if (!settled) fail(error);
+        else this.handleSocketFailure(socket, error);
+      });
+    });
+  }
+
+  private async sendSpeech(
+    text: string,
+    onAudio: (audio: Buffer, final: boolean) => Promise<void>,
+  ): Promise<void> {
+    const socket = this.socket;
+    if (!socket || socket.readyState !== WebSocket.OPEN) {
+      throw new Error('Sarvam TTS WebSocket is not open');
+    }
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const timeout = setTimeout(() => {
+        this.finishSpeech(new Error('Sarvam TTS WebSocket timed out'));
+      }, 20_000);
+      this.activeSpeech = {
+        onAudio,
+        resolve: () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timeout);
+          resolve();
+        },
+        reject: (error) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timeout);
+          reject(error);
+        },
+        audioProcessing: Promise.resolve(),
+        timeout,
+        hasAudio: false,
+      };
+      const send = (message: object) => new Promise<void>((sent, failed) => {
+        socket.send(JSON.stringify(message), (error) => error ? failed(error) : sent());
+      });
+      void send({ type: 'text', data: { text: text.slice(0, 2500) } })
+        .then(() => send({ type: 'flush' }))
+        .catch((error: unknown) => {
+          this.finishSpeech(error instanceof Error ? error : new Error('Sarvam TTS send failed'));
+        });
+    });
+  }
+
+  private handleMessage(socket: SarvamTtsSocket, raw: RawData): void {
+    if (socket !== this.socket) return;
+    let event: SarvamTtsEvent;
+    try {
+      event = parseJson<SarvamTtsEvent>(raw);
+    } catch {
+      this.finishSpeech(new Error('Sarvam TTS WebSocket returned invalid JSON'));
+      return;
+    }
+
+    const active = this.activeSpeech;
+    if (!active) return;
+    if (event.type === 'audio' && event.data?.audio) {
+      const audio = Buffer.from(event.data.audio, 'base64');
+      active.hasAudio = true;
+      if (audio.length) {
+        active.audioProcessing = active.audioProcessing
+          .then(() => active.onAudio(audio, false))
+          .catch((error: unknown) => {
+            this.finishSpeech(error instanceof Error ? error : new Error('Sarvam TTS audio callback failed'));
+          });
+      }
+    } else if (event.type === 'event' && event.data?.event_type === 'final') {
+      if (!active.hasAudio) {
+        this.finishSpeech(new Error('Sarvam TTS WebSocket response did not include audio'));
+        return;
+      }
+      void active.audioProcessing
+        .then(() => active.onAudio(Buffer.alloc(0), true))
+        .then(() => this.finishSpeech())
+        .catch((error: unknown) => {
+          this.finishSpeech(error instanceof Error ? error : new Error('Sarvam TTS audio streaming failed'));
+        });
+    } else if (event.type === 'error') {
+      this.finishSpeech(new Error(event.data?.message ?? 'Sarvam TTS WebSocket returned an error'));
+    }
+  }
+
+  private finishSpeech(error?: Error): void {
+    const active = this.activeSpeech;
+    if (!active) return;
+    this.activeSpeech = undefined;
+    clearTimeout(active.timeout);
+    if (error) active.reject(error);
+    else active.resolve();
+  }
+
+  private handleSocketFailure(socket: SarvamTtsSocket, error: Error): void {
+    if (socket !== this.socket) return;
+    this.socket = undefined;
+    if (this.pingTimer) clearInterval(this.pingTimer);
+    this.pingTimer = undefined;
+    this.finishSpeech(error);
+    if (socket.readyState !== WebSocket.CLOSED && socket.readyState !== WebSocket.CLOSING) {
+      socket.terminate();
+    }
+  }
+
+  private closeSocket(): void {
+    const socket = this.socket;
+    this.socket = undefined;
+    if (this.pingTimer) clearInterval(this.pingTimer);
+    this.pingTimer = undefined;
+    if (socket) {
+      if (socket.readyState === WebSocket.OPEN) socket.close();
+      else socket.terminate();
+    }
+    this.finishSpeech(new Error('Sarvam TTS WebSocket was closed'));
+  }
+}
+
+export async function prepareSpeech(
+  text: string,
+  language: string,
+  produceSpeech: SpeechAudioProducer = createSpeech,
+): Promise<Buffer> {
   const chunks: Buffer[] = [];
-  await createSpeech(text, language, async (audio) => {
+  await produceSpeech(text, language, async (audio) => {
     if (audio.length) chunks.push(audio);
   });
-  return pcmToMulaw(
-    prepareTtsPcm16(Buffer.concat(chunks), SARVAM_TTS_SAMPLE_RATE),
-  );
+  return Buffer.concat(chunks);
 }
 
 function getConfiguredNumber(name: string, fallback: number, minimum: number): number {
@@ -760,11 +895,19 @@ async function sendSpeech(
   generation: number,
   currentGeneration: () => number,
   onFirstAudioSent?: () => void,
-) {
+  produceSpeech: (
+    speechText: string,
+    onAudio: (audio: Buffer, final: boolean) => Promise<void>,
+  ) => Promise<void> = (speechText, onAudio) => createSpeech(speechText, context.language, onAudio),
+): Promise<boolean> {
   let pendingMulaw = Buffer.alloc(0);
   let firstAudioSent = false;
+  let cancelled = false;
   const sendChunk = async (chunk: Buffer) => {
-    if (generation !== currentGeneration() || plivo.readyState !== WebSocket.OPEN) return;
+    if (generation !== currentGeneration() || plivo.readyState !== WebSocket.OPEN) {
+      cancelled = true;
+      return;
+    }
     const payload = JSON.stringify({
       event: 'playAudio',
       media: {
@@ -780,10 +923,9 @@ async function sendSpeech(
       firstAudioSent = true;
       onFirstAudioSent?.();
     }
-    await new Promise((resolve) => setTimeout(resolve, 20));
   };
 
-  await createSpeech(text, context.language, async (audio, final) => {
+  await produceSpeech(text, async (audio, final) => {
     pendingMulaw = Buffer.concat([pendingMulaw, audio]);
     while (pendingMulaw.length >= PLIVO_AUDIO_CHUNK_BYTES) {
       const chunk = pendingMulaw.subarray(0, PLIVO_AUDIO_CHUNK_BYTES);
@@ -795,6 +937,7 @@ async function sendSpeech(
       pendingMulaw = Buffer.alloc(0);
     }
   });
+  return !cancelled && generation === currentGeneration();
 }
 
 async function sendPreparedSpeech(
@@ -803,10 +946,10 @@ async function sendPreparedSpeech(
   generation: number,
   currentGeneration: () => number,
   onFirstAudioSent?: () => void,
-) {
+): Promise<boolean> {
   let firstAudioSent = false;
   for (let offset = 0; offset < audio.length; offset += PLIVO_AUDIO_CHUNK_BYTES) {
-    if (generation !== currentGeneration() || plivo.readyState !== WebSocket.OPEN) return;
+    if (generation !== currentGeneration() || plivo.readyState !== WebSocket.OPEN) return false;
     const chunk = audio.subarray(offset, offset + PLIVO_AUDIO_CHUNK_BYTES);
     await new Promise<void>((resolve, reject) => {
       plivo.send(JSON.stringify({
@@ -822,8 +965,8 @@ async function sendPreparedSpeech(
       firstAudioSent = true;
       onFirstAudioSent?.();
     }
-    await new Promise((resolve) => setTimeout(resolve, 20));
   }
+  return true;
 }
 
 function customerData(context: AgentCallContext): Record<string, unknown> {
@@ -867,7 +1010,7 @@ export function fallbackStructuredResponse(
   };
 }
 
-function openingMessage(context: AgentCallContext): string {
+function openingMessages(context: AgentCallContext) {
   const configuredExtensionLimit = Number(process.env.PAYMENT_EXTENSION_LIMIT_DAYS ?? 30);
   const extensionLimitDays = Number.isFinite(configuredExtensionLimit) && configuredExtensionLimit >= 0
     ? configuredExtensionLimit
@@ -881,7 +1024,7 @@ function openingMessage(context: AgentCallContext): string {
     timeZone,
     extensionLimitDays,
   );
-  return buildCallOpeningText({
+  return buildCallOpeningSegments({
     ...context,
     daysOverdue: dateContext.daysOverdue,
   });
@@ -1271,6 +1414,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
 
       const contextParseStartedAt = performance.now();
       const context = JSON.parse(serializedContext) as AgentCallContext;
+      const ttsSession = new SarvamTtsSession(context.language);
       logStreamTiming('call_context_parsed', {
         durationMs: Math.round(performance.now() - contextParseStartedAt),
       });
@@ -1371,6 +1515,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
       let lastGreetingWaitState = '';
       let replyQueue = Promise.resolve();
       let aiSpeaking = false;
+      let activeReplyText = '';
       let turnLocked = false;
       let vadSpeechSeen = false;
       let vadSpeechStartedAt = 0;
@@ -1379,10 +1524,20 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
       let pendingTranscriptConfidence: number | undefined;
       let pendingTranscriptLanguage: string | undefined;
       let pendingTranscriptTimestamp = '';
+      let resolveInitialGreetingReply: (() => void) | undefined;
+      let resolveSpeechEnd: (() => void) | undefined;
+      let deferredTranscriptWhileAiSpeaking: {
+        text: string;
+        confidence?: number;
+        languageCode?: string;
+        timestamp: string;
+        speechDurationMs?: number;
+      } | undefined;
       const conversationMessages: Array<{ role: 'user' | 'assistant'; content: string }> = [];
       let finalizePromise: Promise<void> | null = null;
       const audioQueue: Array<{ wavAudio: string; pcmAudio: string }> = [];
       const audioDump: Buffer[] = [];
+      const sttAudioBatcher = new Pcm16AudioBatcher();
       let currentStage: ConversationStage = 'GREETING';
       let previousIntent: CustomerIntent | null = null;
       let paymentReason: string | null = null;
@@ -1402,13 +1557,6 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
       const silenceTimeoutMs = Number.isFinite(configuredSilenceTimeout) && configuredSilenceTimeout >= 5000
         ? Math.min(configuredSilenceTimeout, 10_000)
         : defaultSilenceTimeoutMs;
-      const preparedGreetingDurationMs = context.preparedGreeting
-        ? Math.ceil(
-          Buffer.from(context.preparedGreeting.audioBase64, 'base64').length
-          / PLIVO_SAMPLE_RATE
-          * 1000,
-        )
-        : 0;
       const configuredExtensionLimit = Number(process.env.PAYMENT_EXTENSION_LIMIT_DAYS ?? 30);
       const extensionLimit = Number.isFinite(configuredExtensionLimit) && configuredExtensionLimit >= 0
         ? configuredExtensionLimit
@@ -1419,6 +1567,68 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         if (silenceTimer) clearTimeout(silenceTimer);
         silenceTimer = undefined;
       };
+      let playbackCheckpointSequence = 0;
+      const playbackCheckpoints = new PlaybackCheckpointTracker();
+
+      const clearPlivoAudio = () => {
+        if (!streamSid || plivo.readyState !== WebSocket.OPEN) return;
+        plivo.send(JSON.stringify({ event: 'clearAudio', streamId: streamSid }), (error) => {
+          if (error) {
+            console.error(JSON.stringify({
+              event: 'plivo_clear_audio_failed',
+              callId,
+              message: error.message,
+            }));
+          }
+        });
+      };
+      const resolvePendingPlayback = (played: boolean) => {
+        playbackCheckpoints.resolveAll(played);
+      };
+      const waitForPlaybackCheckpoint = (armSilenceAfterPlayback: boolean) => new Promise<void>((resolve) => {
+        const name = `reply-${++playbackCheckpointSequence}`;
+        let settled = false;
+        let timeout: ReturnType<typeof setTimeout>;
+        const finish = (played: boolean) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timeout);
+          aiSpeaking = false;
+          if (played && armSilenceAfterPlayback && !endRequested) {
+            armSilenceTimer(speechActivityGeneration, currentStage);
+          }
+          resolve();
+        };
+        playbackCheckpoints.register(name, finish);
+        timeout = setTimeout(() => {
+          logStreamTiming('voice_reply_checkpoint_timeout', { checkpointName: name });
+          finish(true);
+        }, 3000);
+        if (!streamSid || plivo.readyState !== WebSocket.OPEN) {
+          finish(false);
+          return;
+        }
+        plivo.send(JSON.stringify({ event: 'checkpoint', streamId: streamSid, name }), (error) => {
+          if (error) {
+            console.error(JSON.stringify({
+              event: 'plivo_checkpoint_send_failed',
+              callId,
+              checkpointName: name,
+              message: error.message,
+            }));
+            finish(false);
+          }
+        });
+      });
+      const bargeInDetector = new BargeInDetector(() => {
+        const nextGeneration = invalidateSpeechGeneration(aiSpeaking, generation, clearPlivoAudio);
+        if (nextGeneration === generation) return;
+        generation = nextGeneration;
+        aiSpeaking = false;
+        turnLocked = false;
+        clearSilenceTimer();
+        logStreamTiming('voice_barge_in_triggered');
+      });
 
       const persistWorkflow = async (
         stage: ConversationStage,
@@ -1503,6 +1713,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         closeAfter = false,
         preparedAudio?: Buffer,
         auditAfterFirstAudio = false,
+        armSilenceAfterPlayback = true,
       ): Promise<void> => {
         const queuedReply = replyQueue.then(async () => {
           const isGreeting = response.intent === 'GREETING';
@@ -1536,7 +1747,9 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           conversationMessages.push({ role: 'assistant', content: response.speech_text });
           previousIntent = response.intent;
           aiSpeaking = true;
+          activeReplyText = response.speech_text;
           const playbackStartedAt = performance.now();
+          const ttsStartedAt = performance.now();
           logStreamTiming('voice_reply_audio_playback_started', {
             dialogueStage: audit.dialogueStage,
             audioSource: preparedAudio ? 'prepared' : 'live_tts',
@@ -1546,6 +1759,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
               dialogueStage: audit.dialogueStage,
               audioSource: preparedAudio ? 'prepared' : 'live_tts',
               timeSincePlaybackStartedMs: Math.round(performance.now() - playbackStartedAt),
+              ttsToPlivoMs: preparedAudio ? null : Math.round(performance.now() - ttsStartedAt),
             });
             if (auditAfterFirstAudio && !auditStarted) {
               auditStarted = true;
@@ -1553,8 +1767,9 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
             }
           };
           try {
+            let audioSent: boolean;
             if (preparedAudio) {
-              await sendPreparedSpeech(
+              audioSent = await sendPreparedSpeech(
                 preparedAudio,
                 plivo,
                 generation,
@@ -1562,15 +1777,30 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
                 onFirstAudioSent,
               );
             } else {
-              await sendSpeech(
+              audioSent = await sendSpeech(
                 response.speech_text,
                 context,
                 plivo,
                 generation,
                 () => generation,
                 onFirstAudioSent,
+                async (speechText, onAudio) => {
+                  let firstTtsAudioLogged = false;
+                  await ttsSession.speak(speechText, async (audio, final) => {
+                    if (audio.length && !firstTtsAudioLogged) {
+                      firstTtsAudioLogged = true;
+                      logStreamTiming('voice_tts_first_audio', {
+                        dialogueStage: audit.dialogueStage,
+                        durationMs: Math.round(performance.now() - ttsStartedAt),
+                      });
+                    }
+                    await onAudio(audio, final);
+                  });
+                },
               );
             }
+            if (!audioSent) return;
+            await waitForPlaybackCheckpoint(armSilenceAfterPlayback);
             logStreamTiming('voice_reply_audio_playback_completed', {
               dialogueStage: audit.dialogueStage,
               durationMs: Math.round(performance.now() - playbackStartedAt),
@@ -1596,14 +1826,31 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
             throw error;
           } finally {
             aiSpeaking = false;
+            activeReplyText = '';
+            if (deferredTranscriptWhileAiSpeaking) {
+              const deferredTranscript = deferredTranscriptWhileAiSpeaking;
+              deferredTranscriptWhileAiSpeaking = undefined;
+              setTimeout(() => {
+                if (!endRequested) {
+                  handleTranscript(
+                    deferredTranscript.text,
+                    deferredTranscript.confidence,
+                    deferredTranscript.languageCode,
+                    deferredTranscript.timestamp,
+                    deferredTranscript.speechDurationMs,
+                  );
+                }
+              }, 0);
+            }
           }
           if (closeAfter) {
             callHangupReason = callHangupReason || response.call_status;
             await finishCallAfterSpeech(
-              async () => new Promise((resolve) => setTimeout(resolve, 300)),
+              async () => {},
               () => hangupPlivoCall(prisma, callId, context.tenantId, response.call_status),
               () => {
                 sarvam.close();
+                ttsSession.close();
                 if (plivo.readyState === WebSocket.OPEN) {
                   plivo.close(1000, response.call_status);
                 }
@@ -1619,11 +1866,11 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         return queuedReply;
       };
 
-      const armSilenceTimer = (
+      function armSilenceTimer(
         activityGeneration: number,
         expectedStage: ConversationStage,
         timeoutMs = silenceTimeoutMs,
-      ) => {
+      ) {
         if (
           activityGeneration !== speechActivityGeneration
           || currentStage !== expectedStage
@@ -1660,7 +1907,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
             call_status: 'NO_RESPONSE',
             next_action: 'end_call',
             requires_followup: true,
-          };
+          }
           currentStage = 'COMPLETED';
           endRequested = true;
           callHangupReason = callHangupReason || response.call_status;
@@ -1686,6 +1933,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         preparedResponse?: StructuredAiResponse,
         preparedAudio?: Buffer,
         sttTelemetry?: { confidence?: number; languageCode?: string; timestamp: string },
+        suppressSilenceTimer = false,
       ) => {
         const stateBefore = currentStage;
         const isGreetingReply = intentHint === 'GREETING' && preparedResponse !== undefined;
@@ -1797,9 +2045,15 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           }
           requestMessages = buildModelMessages(prompt, conversationMessages, customerText);
           const generationStartedAt = performance.now();
+          const sttFinalTimestamp = sttTelemetry?.timestamp
+            ? Date.parse(sttTelemetry.timestamp)
+            : Number.NaN;
           logStreamTiming('voice_llm_generation_started', {
             dialogueStage: currentStage,
             inputCharacters: customerText.length,
+            sttToLlmStartMs: Number.isFinite(sttFinalTimestamp)
+              ? Math.max(0, Date.now() - sttFinalTimestamp)
+              : null,
           });
           try {
             modelResponse = await generateReply(
@@ -1855,7 +2109,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         const productive = result.completed
           || result.promisedPaymentDate !== null
           || (result.stage !== stateBefore && !repeatedSpeech);
-        unproductiveTurns = advanceUnproductiveTurns(unproductiveTurns, productive);
+        unproductiveTurns = advanceUnproductiveTurns(unproductiveTurns, productive, isGreetingReply);
         let response = repeatedSpeech
           ? {
               ...result.response,
@@ -1941,16 +2195,23 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         clearSilenceTimer();
         if (isGreetingReply) {
           logTurn(response, fallbackUsed, llmTelemetry);
-          const playback = reply(response, audit, completed, preparedAudio, true);
+          const playback = reply(
+            response,
+            audit,
+            completed,
+            preparedAudio,
+            true,
+            !suppressSilenceTimer,
+          );
           const [, workflowResult] = await Promise.all([playback, workflowWrite]);
           if (workflowResult.failed) throw workflowResult.error;
         } else {
           const workflowResult = await workflowWrite;
           if (workflowResult.failed) throw workflowResult.error;
           logTurn(response, fallbackUsed, llmTelemetry);
-          await reply(response, audit, completed, preparedAudio);
+          await reply(response, audit, completed, preparedAudio, false, !suppressSilenceTimer);
         }
-        if (!completed && response.next_action === 'wait') {
+        if (!completed && response.next_action === 'wait' && !suppressSilenceTimer) {
           armSilenceTimer(activityGeneration, currentStage);
         }
       };
@@ -2168,10 +2429,39 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         }
         const transcript = { text, confidence, languageCode, timestamp, speechDurationMs };
         if (greetingTranscriptGate.shouldQueueTranscript) {
+          if (isGreetingOnlyTranscript(text)) {
+            console.info(JSON.stringify({
+              event: 'voice_greeting_transcript_ignored',
+              callId,
+              timestamp,
+              reason: 'greeting_only',
+            }));
+            return;
+          }
           if (greetingTranscriptGate.enqueue(transcript)) {
             awaitingInitialGreetingTranscript = false;
+            resolveInitialGreetingReply?.();
             if (!speechIsActive) startGreeting();
           }
+          return;
+        }
+        if (aiSpeaking) {
+          deferredTranscriptWhileAiSpeaking = deferredTranscriptWhileAiSpeaking
+            ? {
+              ...deferredTranscriptWhileAiSpeaking,
+              text: mergeTranscriptFragments(deferredTranscriptWhileAiSpeaking.text, text),
+              confidence: confidence === undefined
+                ? deferredTranscriptWhileAiSpeaking.confidence
+                : deferredTranscriptWhileAiSpeaking.confidence === undefined
+                  ? confidence
+                  : Math.min(deferredTranscriptWhileAiSpeaking.confidence, confidence),
+              languageCode: languageCode ?? deferredTranscriptWhileAiSpeaking.languageCode,
+              timestamp,
+              speechDurationMs: speechDurationMs === undefined
+                ? deferredTranscriptWhileAiSpeaking.speechDurationMs
+                : (deferredTranscriptWhileAiSpeaking.speechDurationMs ?? 0) + speechDurationMs,
+            }
+            : transcript;
           return;
         }
         handleTranscript(text, confidence, languageCode, timestamp, speechDurationMs);
@@ -2198,12 +2488,26 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         }
         if (!greetingTranscriptGate.start()) return;
         awaitingInitialGreetingTranscript = !greetingTranscriptGate.hasPendingTranscript;
-        const speechText = context.preparedGreeting?.text ?? openingMessage(context);
+        const opening = openingMessages(context);
+        const identityText = context.preparedGreeting?.identityText ?? opening.identity;
+        const followUpText = context.preparedGreeting?.followUpText ?? opening.followUp;
+        const identityAudio = context.preparedGreeting
+          ? Buffer.from(context.preparedGreeting.identityAudioBase64, 'base64')
+          : undefined;
+        const followUpAudio = context.preparedGreeting
+          ? Buffer.from(context.preparedGreeting.followUpAudioBase64, 'base64')
+          : undefined;
         logStreamTiming('call_greeting_triggered', {
           audioSource: context.preparedGreeting ? 'prepared' : 'live_tts',
-          trigger: 'customer_speech',
+          trigger: 'stream_start',
         });
-        const response: StructuredAiResponse = {
+        let resolveReplySignal = () => {};
+        const initialReply = new Promise<void>((resolve) => {
+          resolveReplySignal = resolve;
+        });
+        resolveInitialGreetingReply = resolveReplySignal;
+        if (greetingTranscriptGate.hasPendingTranscript) resolveReplySignal();
+        const greetingResponse = (speechText: string): StructuredAiResponse => ({
           speech_text: speechText,
           intent: 'GREETING',
           payment_date: null,
@@ -2211,32 +2515,56 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           call_status: 'CONVERSATION_COMPLETED',
           next_action: 'wait',
           requires_followup: false,
-        };
-        const preparedAudio = context.preparedGreeting
-          ? Buffer.from(context.preparedGreeting.audioBase64, 'base64')
-          : undefined;
-        void requestReply('', 'GREETING', response, preparedAudio)
-          .then(() => {
-            transcriptBuffer.flush();
-            const pendingTranscript = greetingTranscriptGate.complete();
-            if (pendingTranscript) {
-              handleTranscript(
-                pendingTranscript.text,
-                pendingTranscript.confidence,
-                pendingTranscript.languageCode,
-                pendingTranscript.timestamp,
-                pendingTranscript.speechDurationMs,
-              );
-            }
-          })
-          .catch((error: unknown) => {
-            console.error(JSON.stringify({
-              event: 'voice_greeting_failed',
-              callId,
-              message: error instanceof Error ? error.message : 'unknown error',
-            }));
-            plivo.close(1011, 'Voice greeting failed');
+        });
+        const waitForActiveSpeechEnd = async () => {
+          if (!vadSpeechSeen || vadSpeechStartedAt <= vadSpeechEndedAt) return;
+          await new Promise<void>((resolve) => {
+            resolveSpeechEnd = resolve;
           });
+        };
+        void (async () => {
+          await requestReply(
+            '',
+            'GREETING',
+            greetingResponse(identityText),
+            identityAudio,
+            undefined,
+            true,
+          );
+          clearSilenceTimer();
+          if (!greetingTranscriptGate.hasPendingTranscript) {
+            await Promise.race([
+              initialReply,
+              new Promise<void>((resolve) => setTimeout(resolve, GREETING_RESPONSE_PAUSE_MS)),
+            ]);
+            await waitForActiveSpeechEnd();
+            transcriptBuffer.flush();
+          }
+          if (!greetingTranscriptGate.hasPendingTranscript && followUpText) {
+            await requestReply('', 'GREETING', greetingResponse(followUpText), followUpAudio);
+          } else if (!greetingTranscriptGate.hasPendingTranscript) {
+            armSilenceTimer(speechActivityGeneration, currentStage);
+          }
+          resolveInitialGreetingReply = undefined;
+          transcriptBuffer.flush();
+          const pendingTranscript = greetingTranscriptGate.complete();
+          if (pendingTranscript) {
+            handleTranscript(
+              pendingTranscript.text,
+              pendingTranscript.confidence,
+              pendingTranscript.languageCode,
+              pendingTranscript.timestamp,
+              pendingTranscript.speechDurationMs,
+            );
+          }
+        })().catch((error: unknown) => {
+          console.error(JSON.stringify({
+            event: 'voice_greeting_failed',
+            callId,
+            message: error instanceof Error ? error.message : 'unknown error',
+          }));
+          plivo.close(1011, 'Voice greeting failed');
+        });
       };
 
       let persistAudioDump = async () => {};
@@ -2330,8 +2658,8 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         }
       };
 
-      const sendAudioToStt = (pcm16k: Buffer) => {
-        if (process.env.SARVAM_STT_DUMP_AUDIO === 'true') audioDump.push(Buffer.from(pcm16k));
+      const dispatchSttBatch = (pcm16k: Buffer) => {
+        if (!pcm16k.length) return;
         const wavAudio = pcm16ToWav(pcm16k, SARVAM_STT_SAMPLE_RATE).toString('base64');
         const pcmAudio = pcm16k.toString('base64');
         if (sarvam.readyState === WebSocket.OPEN) {
@@ -2343,12 +2671,22 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           plivo.close(1013, 'Speech recognition is overloaded');
         }
       };
+      const sendAudioToStt = (pcm16k: Buffer, flush = false) => {
+        if (process.env.SARVAM_STT_DUMP_AUDIO === 'true' && pcm16k.length) {
+          audioDump.push(Buffer.from(pcm16k));
+        }
+        for (const batch of sttAudioBatcher.add(pcm16k)) dispatchSttBatch(batch);
+        if (flush) {
+          const remainder = sttAudioBatcher.flush();
+          if (remainder) dispatchSttBatch(remainder);
+        }
+      };
 
       sarvam.onOpen(() => {
         for (const audio of audioQueue.splice(0)) {
           sarvam.transcribe(audio.wavAudio, audio.pcmAudio);
         }
-        if (greetingTranscriptGate.hasPendingTranscript) startGreeting();
+        startGreeting();
       });
 
       sarvam.onMessage((event) => {
@@ -2362,6 +2700,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           vadSpeechSeen = true;
           vadSpeechStartedAt = Date.now();
           vadSpeechEndedAt = 0;
+          bargeInDetector.speechStarted(aiSpeaking);
           logStreamTiming('sarvam_speech_started');
         } else if (
           event.type === 'events'
@@ -2370,6 +2709,9 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           && data.signal_type === 'END_SPEECH'
         ) {
           vadSpeechEndedAt = Date.now();
+          bargeInDetector.speechEnded();
+          resolveSpeechEnd?.();
+          resolveSpeechEnd = undefined;
           logStreamTiming('sarvam_speech_ended', {
             speechDurationMs: Math.max(0, vadSpeechEndedAt - vadSpeechStartedAt),
           });
@@ -2385,18 +2727,19 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           && typeof data.transcript === 'string'
           && data.transcript.trim()
         ) {
-          if (
-            (aiSpeaking && !(greetingTranscriptGate.isPlaying && awaitingInitialGreetingTranscript))
-            || turnLocked
-            || endRequested
-          ) {
+          const greetingTranscriptIsAllowed = greetingTranscriptGate.isPlaying
+            && awaitingInitialGreetingTranscript;
+          const transcriptIsEchoOrTooShort = aiSpeaking
+            && !greetingTranscriptIsAllowed
+            && isEchoLikeOrTooShortTranscript(data.transcript, activeReplyText);
+          if (transcriptIsEchoOrTooShort || (turnLocked && !aiSpeaking) || endRequested) {
             transcriptBuffer.clear();
             console.info(JSON.stringify({
               event: 'voice_stt_ignored',
               callId,
               timestamp: new Date().toISOString(),
               ttsPlaying: aiSpeaking,
-              reason: endRequested ? 'call_ending' : 'ai_busy',
+              reason: endRequested ? 'call_ending' : transcriptIsEchoOrTooShort ? 'ai_echo_or_noise' : 'ai_busy',
             }));
             return;
           }
@@ -2458,12 +2801,20 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
             queuedForMs: Math.round(performance.now() - receivedAt),
             earlyMessagesBuffered: bufferedMessageCount,
           });
-          armSilenceTimer(
-            speechActivityGeneration,
-            currentStage,
-            silenceTimeoutMs + preparedGreetingDurationMs,
-          );
-          if (greetingTranscriptGate.hasPendingTranscript) startGreeting();
+          void ttsSession.start().catch((error: unknown) => {
+            logStreamTiming('sarvam_tts_preconnect_failed', {
+              message: error instanceof Error ? error.message : 'unknown error',
+            });
+          });
+          startGreeting();
+        } else if (event.event === 'playedStream') {
+          if (event.name && playbackCheckpoints.resolve(event.name, true)) {
+            logStreamTiming('voice_reply_checkpoint_played', { checkpointName: event.name });
+          }
+        } else if (event.event === 'clearedAudio') {
+          logStreamTiming('voice_reply_audio_cleared');
+          aiSpeaking = false;
+          resolvePendingPlayback(false);
         } else if (event.event === 'media' && event.media?.payload) {
           const mulaw = Buffer.from(event.media.payload, 'base64');
           const pcm8k = mulawToPcm(mulaw);
@@ -2475,9 +2826,12 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           sendAudioToStt(pcm16k);
         } else if (event.event === 'stop') {
           streamStopped = true;
+          bargeInDetector.clear();
+          resolvePendingPlayback(false);
           clearSilenceTimer();
           callHangupReason = callHangupReason || 'plivo_stream_stop';
           transcriptBuffer.flush();
+          sendAudioToStt(Buffer.alloc(0), true);
           if (sarvam.readyState === WebSocket.OPEN) {
             sarvam.flush();
           }
@@ -2491,6 +2845,9 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
       });
 
       plivo.on('close', (code, reason) => {
+        bargeInDetector.clear();
+        resolvePendingPlayback(false);
+        ttsSession.close();
         clearSilenceTimer();
         transcriptBuffer.clear();
         if (!callHangupReason) {

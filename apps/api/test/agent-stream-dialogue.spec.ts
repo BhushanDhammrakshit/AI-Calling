@@ -11,14 +11,21 @@ import {
 } from '../../worker/src/agent-stream';
 import {
   advanceUnproductiveTurns,
+  BARGE_IN_THRESHOLD_MS,
+  BargeInDetector,
+  buildCallOpeningSegments,
   buildCallOpeningText,
   buildPaymentCallDateContext,
   finishCallAfterSpeech,
   InitialGreetingTranscriptGate,
+  invalidateSpeechGeneration,
+  isEchoLikeOrTooShortTranscript,
+  isGreetingOnlyTranscript,
   isTranscriptAcceptable,
   isWrongRecipientResponse,
   MAX_UNPRODUCTIVE_TURNS,
   mergeTranscriptFragments,
+  PlaybackCheckpointTracker,
   TranscriptTurnBuffer,
   TRANSCRIPT_DEBOUNCE_MS,
 } from '../../worker/src/voice-dialogue';
@@ -63,6 +70,46 @@ describe('AgentStream transcript turns', () => {
     expect(transcriptAfterVadEnd.complete()).toBe('hello');
   });
 
+  it('filters greeting-only words and their repeats without filtering real replies', () => {
+    for (const text of ['hello', 'Hello, hello!', 'हॅलो', 'हेलो हेलो', 'हैलो', 'नमस्कार', 'नमस्ते नमस्ते']) {
+      expect(isGreetingOnlyTranscript(text)).toBe(true);
+    }
+    expect(isGreetingOnlyTranscript('Hello, I can pay Friday')).toBe(false);
+  });
+
+  it('does not count a greeting turn as unproductive', () => {
+    expect(advanceUnproductiveTurns(2, false, true)).toBe(2);
+    expect(advanceUnproductiveTurns(2, false)).toBe(3);
+  });
+
+  it('invalidates active speech and clears Plivo audio after sustained barge-in', () => {
+    jest.useFakeTimers();
+    let generation = 4;
+    let aiSpeaking = true;
+    const clearAudio = jest.fn();
+    const detector = new BargeInDetector(() => {
+      generation = invalidateSpeechGeneration(aiSpeaking, generation, clearAudio);
+      aiSpeaking = false;
+    });
+
+    detector.speechStarted(aiSpeaking);
+    jest.advanceTimersByTime(BARGE_IN_THRESHOLD_MS - 1);
+    expect(generation).toBe(4);
+    expect(clearAudio).not.toHaveBeenCalled();
+
+    jest.advanceTimersByTime(1);
+    expect(generation).toBe(5);
+    expect(aiSpeaking).toBe(false);
+    expect(clearAudio).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores only too-short or matching speech echoes while the AI is speaking', () => {
+    expect(isEchoLikeOrTooShortTranscript('?', 'Can you pay Friday?')).toBe(true);
+    expect(isEchoLikeOrTooShortTranscript('Can you pay Friday', 'Can you pay Friday?')).toBe(true);
+    expect(isEchoLikeOrTooShortTranscript('yes', 'Can you pay Friday?')).toBe(false);
+    expect(isEchoLikeOrTooShortTranscript('I can pay Friday', 'Can you pay Friday?')).toBe(false);
+  });
+
   it('filters low-confidence and unsupported-language transcripts but keeps short answers', () => {
     expect(isTranscriptAcceptable('background noise', 0.2, 'hi-IN')).toBe(false);
     expect(isTranscriptAcceptable('some English phrase', 0.9, 'fr-FR')).toBe(false);
@@ -85,6 +132,18 @@ describe('AgentStream transcript turns', () => {
     expect(opening).not.toContain('बोलत आहे का?');
   });
 
+  it('splits the Marathi opening into the requested identity and follow-up utterances', () => {
+    expect(buildCallOpeningSegments({
+      customerName: 'Bhushan Dhammrakshit',
+      businessName: 'Bhaskar Ayurvedic',
+      language: 'Marathi',
+      pendingAmount: '2000',
+    })).toEqual({
+      identity: 'नमस्कार Bhushanजी, मी Bhaskar Ayurvedic मधून बोलत आहे.',
+      followUp: expect.stringContaining('2000'),
+    });
+  });
+
   it('computes overdue and allowed-payment dates in the configured time zone', () => {
     expect(buildPaymentCallDateContext(
       '2026-12-12T00:00:00.000Z',
@@ -103,6 +162,25 @@ describe('AgentStream transcript turns', () => {
     expect(isWrongRecipientResponse('This is the wrong number')).toBe(true);
     expect(isWrongRecipientResponse('हा माझा नंबर नाही')).toBe(true);
     expect(isWrongRecipientResponse('I need some more time')).toBe(false);
+  });
+
+  it('waits for the matching playback checkpoint before hanging up', async () => {
+    const tracker = new PlaybackCheckpointTracker();
+    const hangup = jest.fn();
+    const played = new Promise<void>((resolve) => {
+      tracker.register('closing-reply', () => resolve());
+    });
+    const closingReply = played.then(() => finishCallAfterSpeech(
+      async () => {},
+      async () => hangup(),
+      jest.fn(),
+    ));
+
+    expect(tracker.resolve('another-reply', true)).toBe(false);
+    expect(hangup).not.toHaveBeenCalled();
+    expect(tracker.resolve('closing-reply', true)).toBe(true);
+    await closingReply;
+    expect(hangup).toHaveBeenCalledTimes(1);
   });
 });
 

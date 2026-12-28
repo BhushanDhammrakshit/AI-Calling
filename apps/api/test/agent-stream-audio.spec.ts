@@ -1,16 +1,73 @@
+import { EventEmitter } from 'node:events';
 import {
   buildModelMessages,
   mulawToPcm,
   pcmToMulaw,
   PLIVO_AUDIO_CHUNK_BYTES,
-  prepareTtsPcm16,
+  Pcm16AudioBatcher,
   pcm16ToWav,
+  prepareSpeech,
   resamplePcm16,
+  SARVAM_STT_BATCH_BYTES,
+  SarvamTtsSession,
 } from '../../worker/src/agent-stream';
+import { WebSocket } from 'ws';
+
+class FakeSarvamTtsSocket extends EventEmitter {
+  readyState: number = WebSocket.OPEN;
+  readonly messages: string[] = [];
+
+  constructor(private readonly failOnFirstFlush = false) {
+    super();
+    queueMicrotask(() => this.emit('open'));
+  }
+
+  send(message: string, callback?: (error?: Error) => void): void {
+    this.messages.push(message);
+    callback?.();
+    if (JSON.parse(message).type === 'flush' && this.failOnFirstFlush) {
+      queueMicrotask(() => this.emit('error', new Error('simulated socket failure')));
+    } else if (JSON.parse(message).type === 'flush') {
+      queueMicrotask(() => {
+        this.emit('message', JSON.stringify({
+          type: 'audio',
+          data: { audio: Buffer.from([0xff, 0x7f]).toString('base64') },
+        }));
+        this.emit('message', JSON.stringify({ type: 'event', data: { event_type: 'final' } }));
+      });
+    }
+  }
+
+  ping(_data?: unknown, _mask?: boolean, callback?: (error?: Error) => void): void {
+    callback?.();
+  }
+
+  close(): void {
+    this.readyState = WebSocket.CLOSED;
+  }
+
+  terminate(): void {
+    this.readyState = WebSocket.CLOSED;
+  }
+}
 
 describe('Plivo audio conversion', () => {
-  it('uses 20ms chunks at 8kHz', () => {
-    expect(PLIVO_AUDIO_CHUNK_BYTES).toBe(160);
+  it('uses 200ms chunks at 8kHz', () => {
+    expect(PLIVO_AUDIO_CHUNK_BYTES).toBe(1600);
+  });
+
+  it('preserves mu-law audio produced by the greeting TTS', async () => {
+    const expectedAudio = Buffer.from([0xff, 0x7f, 0x00]);
+    const createSpeech = jest.fn(async (
+      _text: string,
+      _language: string,
+      onAudio: (audio: Buffer, final: boolean) => Promise<void>,
+    ) => {
+      await onAudio(expectedAudio, true);
+    });
+
+    await expect(prepareSpeech('Hello', 'English', createSpeech)).resolves.toEqual(expectedAudio);
+    expect(createSpeech).toHaveBeenCalledWith('Hello', 'English', expect.any(Function));
   });
 
   it('converts PCM to mu-law and back to signed 16-bit PCM', () => {
@@ -48,36 +105,6 @@ describe('Plivo audio conversion', () => {
     expect(pcm16k.readInt16LE(6)).toBe(1000);
   });
 
-  it('strips a WAV header and resamples 24 kHz PCM16 to 8 kHz', () => {
-    const pcm24k = Buffer.alloc(24 * 2);
-    for (let index = 0; index < 24; index += 1) {
-      pcm24k.writeInt16LE(index, index * 2);
-    }
-    const wav = Buffer.alloc(44 + pcm24k.length);
-    wav.write('RIFF', 0, 'ascii');
-    wav.writeUInt32LE(36 + pcm24k.length, 4);
-    wav.write('WAVE', 8, 'ascii');
-    wav.write('fmt ', 12, 'ascii');
-    wav.writeUInt32LE(16, 16);
-    wav.writeUInt16LE(1, 20);
-    wav.writeUInt16LE(1, 22);
-    wav.writeUInt32LE(24000, 24);
-    wav.writeUInt32LE(48000, 28);
-    wav.writeUInt16LE(2, 32);
-    wav.writeUInt16LE(16, 34);
-    wav.write('data', 36, 'ascii');
-    wav.writeUInt32LE(pcm24k.length, 40);
-    pcm24k.copy(wav, 44);
-
-    const pcm8k = prepareTtsPcm16(wav, 24000);
-
-    expect(pcm8k).toHaveLength(16);
-    expect(pcm8k.readInt16LE(0)).toBe(0);
-    expect(pcm8k.readInt16LE(2)).toBe(3);
-    expect(pcm8k.readInt16LE(12)).toBe(18);
-    expect(pcm8k.readInt16LE(14)).toBe(21);
-  });
-
   it('wraps 16 kHz PCM16 in a WAV header', () => {
     const pcm = Buffer.alloc(4);
     pcm.writeInt16LE(100, 0);
@@ -92,6 +119,108 @@ describe('Plivo audio conversion', () => {
     expect(wav.readUInt32LE(40)).toBe(4);
     expect(wav.readInt16LE(44)).toBe(100);
     expect(wav.readInt16LE(46)).toBe(-100);
+  });
+});
+
+describe('Sarvam inbound audio batching', () => {
+  it('batches Plivo frames into 100ms PCM16 messages and flushes the remainder', () => {
+    const batcher = new Pcm16AudioBatcher();
+    const frame = Buffer.alloc(640, 1);
+
+    expect(SARVAM_STT_BATCH_BYTES).toBe(3200);
+    expect(batcher.add(frame)).toEqual([]);
+    expect(batcher.add(frame)).toEqual([]);
+    expect(batcher.add(frame)).toEqual([]);
+    expect(batcher.add(frame)).toEqual([]);
+    const fullBatch = batcher.add(frame);
+    expect(fullBatch).toHaveLength(1);
+    expect(fullBatch[0]).toHaveLength(SARVAM_STT_BATCH_BYTES);
+
+    expect(batcher.add(frame)).toEqual([]);
+    expect(batcher.flush()).toHaveLength(640);
+    expect(batcher.flush()).toBeUndefined();
+  });
+});
+
+describe('Sarvam streaming TTS session', () => {
+  const previousEnvironment = {
+    apiKey: process.env.SARVAM_API_KEY,
+    model: process.env.SARVAM_TTS_MODEL,
+    speaker: process.env.SARVAM_TTS_SPEAKER,
+  };
+
+  beforeEach(() => {
+    process.env.SARVAM_API_KEY = 'test-subscription-key';
+    process.env.SARVAM_TTS_MODEL = 'bulbul:v4-flash';
+    process.env.SARVAM_TTS_SPEAKER = 'shubh_enhi_ads';
+  });
+
+  afterEach(() => {
+    if (previousEnvironment.apiKey === undefined) delete process.env.SARVAM_API_KEY;
+    else process.env.SARVAM_API_KEY = previousEnvironment.apiKey;
+    if (previousEnvironment.model === undefined) delete process.env.SARVAM_TTS_MODEL;
+    else process.env.SARVAM_TTS_MODEL = previousEnvironment.model;
+    if (previousEnvironment.speaker === undefined) delete process.env.SARVAM_TTS_SPEAKER;
+    else process.env.SARVAM_TTS_SPEAKER = previousEnvironment.speaker;
+  });
+
+  it('reuses one socket and keeps compatible telephony TTS settings', async () => {
+    const sockets: FakeSarvamTtsSocket[] = [];
+    const session = new SarvamTtsSession('English', () => {
+      const socket = new FakeSarvamTtsSocket();
+      sockets.push(socket);
+      return socket;
+    });
+    const received: Buffer[] = [];
+    try {
+      await session.start();
+      await session.speak('first reply', async (audio) => { if (audio.length) received.push(audio); });
+      await session.speak('second reply', async (audio) => { if (audio.length) received.push(audio); });
+
+      expect(sockets).toHaveLength(1);
+      const messages = sockets[0].messages.map((message) => JSON.parse(message));
+      expect(messages.filter((message) => message.type === 'config')).toHaveLength(1);
+      expect(messages[0]).toEqual(expect.objectContaining({
+        type: 'config',
+        data: expect.objectContaining({
+          speaker: 'shubh_enhi_ads',
+          speech_sample_rate: 8000,
+          output_audio_codec: 'mulaw',
+        }),
+      }));
+      expect(messages.filter((message) => message.type === 'text')).toHaveLength(2);
+      expect(received).toEqual([Buffer.from([0xff, 0x7f]), Buffer.from([0xff, 0x7f])]);
+    } finally {
+      session.close();
+    }
+  });
+
+  it('reconnects once after a socket failure before any audio is emitted', async () => {
+    const sockets: FakeSarvamTtsSocket[] = [];
+    const session = new SarvamTtsSession('English', () => {
+      const socket = new FakeSarvamTtsSocket(sockets.length === 0);
+      sockets.push(socket);
+      return socket;
+    });
+    try {
+      await session.start();
+      await session.speak('retry reply', async () => {});
+
+      expect(sockets).toHaveLength(2);
+      expect(sockets[1].messages.map((message) => JSON.parse(message).type)).toEqual([
+        'config',
+        'text',
+        'flush',
+      ]);
+    } finally {
+      session.close();
+    }
+  });
+
+  it('rejects a speaker incompatible with the selected TTS model', () => {
+    process.env.SARVAM_TTS_SPEAKER = 'shubh';
+    expect(() => new SarvamTtsSession('English', () => new FakeSarvamTtsSocket()))
+      .toThrow('SARVAM_TTS_SPEAKER is incompatible with SARVAM_TTS_MODEL');
   });
 });
 
