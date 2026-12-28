@@ -27,6 +27,7 @@ import {
   GREETING_RESPONSE_PAUSE_MS,
   InitialGreetingTranscriptGate,
   invalidateSpeechGeneration,
+  InterruptedSpeechTracker,
   isEchoLikeOrTooShortTranscript,
   isGreetingOnlyTranscript,
   isTranscriptAcceptable,
@@ -333,6 +334,20 @@ function optOutFarewell(language: string): string {
     Kannada: 'ಸರಿ. ಇನ್ನು ಕರೆ ಬೇಡವೆಂದು ದಾಖಲಿಸುತ್ತೇನೆ. ಧನ್ಯವಾದಗಳು, ನಮಸ್ಕಾರ.',
     Bengali: 'ঠিক আছে। আর কল চান না বলে নথিভুক্ত করছি। ধন্যবাদ, নমস্কার।',
     English: 'I understand. I will note that you do not want further calls. Goodbye.',
+  };
+  return messages[language] ?? messages.English;
+}
+
+function interruptionPrompt(language: string): string {
+  const messages: Record<string, string> = {
+    English: 'Go ahead, what were you saying?',
+    Hindi: 'जी, बताइए, आप क्या कह रहे थे?',
+    Marathi: 'बोला, तुम्ही काय सांगत होतात?',
+    Gujarati: 'બોલો, તમે શું કહેતા હતા?',
+    Tamil: 'சொல்லுங்கள், நீங்கள் என்ன சொல்ல வந்தீர்கள்?',
+    Telugu: 'చెప్పండి, మీరు ఏమి చెప్పాలనుకున్నారు?',
+    Kannada: 'ಹೇಳಿ, ನೀವು ಏನು ಹೇಳುತ್ತಿದ್ದಿರಿ?',
+    Bengali: 'বলুন, আপনি কী বলছিলেন?',
   };
   return messages[language] ?? messages.English;
 }
@@ -1516,11 +1531,16 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
       let lastGreetingWaitState = '';
       let replyQueue = Promise.resolve();
       let aiSpeaking = false;
+      let aiReplyActive = false;
       let activeReplyText = '';
       let turnLocked = false;
       let vadSpeechSeen = false;
       let vadSpeechStartedAt = 0;
       let vadSpeechEndedAt = 0;
+      let briefInterruptionPromptPending = false;
+      let skipGreetingFollowUp = false;
+      let processDeferredTranscript = () => {};
+      let promptAfterBriefInterruption = () => {};
       let awaitingInitialGreetingTranscript = false;
       let pendingTranscriptConfidence: number | undefined;
       let pendingTranscriptLanguage: string | undefined;
@@ -1554,6 +1574,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
       let lastProcessedTranscript = '';
       let lastProcessedTranscriptAt = 0;
       const silenceRetryTracker = new SilenceRetryTracker();
+      const interruptedSpeechTracker = new InterruptedSpeechTracker();
       const defaultSilenceTimeoutMs = 8000;
       const configuredSilenceTimeout = Number(process.env.CALL_SILENCE_TIMEOUT_MS ?? defaultSilenceTimeoutMs);
       const silenceTimeoutMs = Number.isFinite(configuredSilenceTimeout) && configuredSilenceTimeout >= 5000
@@ -1749,6 +1770,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           conversationMessages.push({ role: 'assistant', content: response.speech_text });
           previousIntent = response.intent;
           aiSpeaking = true;
+          aiReplyActive = true;
           activeReplyText = response.speech_text;
           const playbackStartedAt = performance.now();
           const ttsStartedAt = performance.now();
@@ -1828,21 +1850,16 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
             throw error;
           } finally {
             aiSpeaking = false;
+            aiReplyActive = false;
             activeReplyText = '';
-            if (deferredTranscriptWhileAiSpeaking) {
-              const deferredTranscript = deferredTranscriptWhileAiSpeaking;
+            if (briefInterruptionPromptPending) {
+              briefInterruptionPromptPending = false;
               deferredTranscriptWhileAiSpeaking = undefined;
               setTimeout(() => {
-                if (!endRequested) {
-                  handleTranscript(
-                    deferredTranscript.text,
-                    deferredTranscript.confidence,
-                    deferredTranscript.languageCode,
-                    deferredTranscript.timestamp,
-                    deferredTranscript.speechDurationMs,
-                  );
-                }
+                promptAfterBriefInterruption();
               }, 0);
+            } else {
+              processDeferredTranscript();
             }
           }
           if (closeAfter) {
@@ -2437,6 +2454,112 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
       };
 
       let startGreeting = () => {};
+      const dispatchTranscript = (transcript: {
+        text: string;
+        confidence?: number;
+        languageCode?: string;
+        timestamp: string;
+        speechDurationMs?: number;
+      }) => {
+        if (interruptedSpeechTracker.shouldIgnoreTranscript()) return;
+        if (interruptedSpeechTracker.shouldDeferTranscript() || aiSpeaking || aiReplyActive) {
+          deferredTranscriptWhileAiSpeaking = deferredTranscriptWhileAiSpeaking
+            ? {
+                ...deferredTranscriptWhileAiSpeaking,
+                text: mergeTranscriptFragments(deferredTranscriptWhileAiSpeaking.text, transcript.text),
+                confidence: transcript.confidence === undefined
+                  ? deferredTranscriptWhileAiSpeaking.confidence
+                  : deferredTranscriptWhileAiSpeaking.confidence === undefined
+                    ? transcript.confidence
+                    : Math.min(deferredTranscriptWhileAiSpeaking.confidence, transcript.confidence),
+                languageCode: transcript.languageCode ?? deferredTranscriptWhileAiSpeaking.languageCode,
+                timestamp: transcript.timestamp,
+                speechDurationMs: transcript.speechDurationMs === undefined
+                  ? deferredTranscriptWhileAiSpeaking.speechDurationMs
+                  : (deferredTranscriptWhileAiSpeaking.speechDurationMs ?? 0) + transcript.speechDurationMs,
+              }
+            : transcript;
+          return;
+        }
+
+        if (deferredTranscriptWhileAiSpeaking) {
+          const deferredTranscript = deferredTranscriptWhileAiSpeaking;
+          deferredTranscriptWhileAiSpeaking = undefined;
+          transcript = {
+            ...transcript,
+            text: mergeTranscriptFragments(deferredTranscript.text, transcript.text),
+            confidence: transcript.confidence === undefined
+              ? deferredTranscript.confidence
+              : deferredTranscript.confidence === undefined
+                ? transcript.confidence
+                : Math.min(deferredTranscript.confidence, transcript.confidence),
+            languageCode: transcript.languageCode ?? deferredTranscript.languageCode,
+          };
+        }
+
+        if (greetingTranscriptGate.shouldQueueTranscript) {
+          if (isGreetingOnlyTranscript(transcript.text)) {
+            console.info(JSON.stringify({
+              event: 'voice_greeting_transcript_ignored',
+              callId,
+              timestamp: transcript.timestamp,
+              reason: 'greeting_only',
+            }));
+            return;
+          }
+          if (greetingTranscriptGate.enqueue(transcript)) {
+            awaitingInitialGreetingTranscript = false;
+            resolveInitialGreetingReply?.();
+            if (!(vadSpeechSeen && vadSpeechStartedAt > vadSpeechEndedAt)) startGreeting();
+          }
+          return;
+        }
+        handleTranscript(
+          transcript.text,
+          transcript.confidence,
+          transcript.languageCode,
+          transcript.timestamp,
+          transcript.speechDurationMs,
+        );
+      };
+
+      processDeferredTranscript = () => {
+        if (
+          aiReplyActive
+          || aiSpeaking
+          || interruptedSpeechTracker.shouldDeferTranscript()
+          || !deferredTranscriptWhileAiSpeaking
+        ) return;
+        const deferredTranscript = deferredTranscriptWhileAiSpeaking;
+        deferredTranscriptWhileAiSpeaking = undefined;
+        setTimeout(() => {
+          if (!endRequested) dispatchTranscript(deferredTranscript);
+        }, 0);
+      };
+
+      promptAfterBriefInterruption = () => {
+        if (endRequested) return;
+        const response: StructuredAiResponse = {
+          speech_text: interruptionPrompt(context.language),
+          intent: 'UNCLEAR_RESPONSE',
+          payment_date: null,
+          payment_reason: paymentReason,
+          call_status: 'CONVERSATION_COMPLETED',
+          next_action: 'wait',
+          requires_followup: false,
+        };
+        void persistWorkflow(currentStage, response, false)
+          .then(() => reply(response, ruleAudit('BRIEF_INTERRUPTION', null)))
+          .catch((error: unknown) => {
+            console.error(JSON.stringify({
+              event: 'brief_interruption_prompt_failed',
+              callId,
+              message: error instanceof Error ? error.message : 'unknown error',
+            }));
+            plivo.close(1011, 'Interruption prompt failed');
+          });
+      };
+
       const transcriptBuffer = new TranscriptTurnBuffer((text) => {
         const confidence = pendingTranscriptConfidence;
         const languageCode = pendingTranscriptLanguage;
@@ -2454,43 +2577,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           vadSpeechEndedAt = 0;
         }
         const transcript = { text, confidence, languageCode, timestamp, speechDurationMs };
-        if (greetingTranscriptGate.shouldQueueTranscript) {
-          if (isGreetingOnlyTranscript(text)) {
-            console.info(JSON.stringify({
-              event: 'voice_greeting_transcript_ignored',
-              callId,
-              timestamp,
-              reason: 'greeting_only',
-            }));
-            return;
-          }
-          if (greetingTranscriptGate.enqueue(transcript)) {
-            awaitingInitialGreetingTranscript = false;
-            resolveInitialGreetingReply?.();
-            if (!speechIsActive) startGreeting();
-          }
-          return;
-        }
-        if (aiSpeaking) {
-          deferredTranscriptWhileAiSpeaking = deferredTranscriptWhileAiSpeaking
-            ? {
-              ...deferredTranscriptWhileAiSpeaking,
-              text: mergeTranscriptFragments(deferredTranscriptWhileAiSpeaking.text, text),
-              confidence: confidence === undefined
-                ? deferredTranscriptWhileAiSpeaking.confidence
-                : deferredTranscriptWhileAiSpeaking.confidence === undefined
-                  ? confidence
-                  : Math.min(deferredTranscriptWhileAiSpeaking.confidence, confidence),
-              languageCode: languageCode ?? deferredTranscriptWhileAiSpeaking.languageCode,
-              timestamp,
-              speechDurationMs: speechDurationMs === undefined
-                ? deferredTranscriptWhileAiSpeaking.speechDurationMs
-                : (deferredTranscriptWhileAiSpeaking.speechDurationMs ?? 0) + speechDurationMs,
-            }
-            : transcript;
-          return;
-        }
-        handleTranscript(text, confidence, languageCode, timestamp, speechDurationMs);
+        dispatchTranscript(transcript);
       });
 
       startGreeting = () => {
@@ -2566,7 +2653,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
             await waitForActiveSpeechEnd();
             transcriptBuffer.flush();
           }
-          if (!greetingTranscriptGate.hasPendingTranscript && followUpText) {
+          if (!greetingTranscriptGate.hasPendingTranscript && followUpText && !skipGreetingFollowUp) {
             await requestReply('', 'GREETING', greetingResponse(followUpText), followUpAudio);
           } else if (!greetingTranscriptGate.hasPendingTranscript) {
             armSilenceTimer(speechActivityGeneration, currentStage);
@@ -2726,6 +2813,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           vadSpeechSeen = true;
           vadSpeechStartedAt = Date.now();
           vadSpeechEndedAt = 0;
+          interruptedSpeechTracker.onSpeechStarted(aiSpeaking || aiReplyActive);
           bargeInDetector.speechStarted(aiSpeaking);
           logStreamTiming('sarvam_speech_started');
         } else if (
@@ -2735,13 +2823,31 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           && data.signal_type === 'END_SPEECH'
         ) {
           vadSpeechEndedAt = Date.now();
+          const speechDurationMs = Math.max(0, vadSpeechEndedAt - vadSpeechStartedAt);
+          const briefInterruption = interruptedSpeechTracker.onSpeechEnded(speechDurationMs);
           bargeInDetector.speechEnded();
           resolveSpeechEnd?.();
           resolveSpeechEnd = undefined;
           logStreamTiming('sarvam_speech_ended', {
-            speechDurationMs: Math.max(0, vadSpeechEndedAt - vadSpeechStartedAt),
+            speechDurationMs,
           });
-          transcriptBuffer.flush();
+          if (briefInterruption) {
+            if (greetingTranscriptGate.isPlaying) skipGreetingFollowUp = true;
+            deferredTranscriptWhileAiSpeaking = undefined;
+            transcriptBuffer.clear();
+            pendingTranscriptConfidence = undefined;
+            pendingTranscriptLanguage = undefined;
+            pendingTranscriptTimestamp = '';
+            briefInterruptionPromptPending = true;
+            logStreamTiming('voice_brief_interruption_ignored', { speechDurationMs });
+            if (!aiReplyActive) {
+              briefInterruptionPromptPending = false;
+              promptAfterBriefInterruption();
+            }
+          } else {
+            transcriptBuffer.flush();
+            if (!aiReplyActive) processDeferredTranscript();
+          }
           if (!greetingTranscriptGate.hasStarted) {
             awaitingInitialGreetingTranscript = !greetingTranscriptGate.hasPendingTranscript;
             startGreeting();
@@ -2753,6 +2859,13 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           && typeof data.transcript === 'string'
           && data.transcript.trim()
         ) {
+          if (interruptedSpeechTracker.shouldIgnoreTranscript()) {
+            transcriptBuffer.clear();
+            pendingTranscriptConfidence = undefined;
+            pendingTranscriptLanguage = undefined;
+            pendingTranscriptTimestamp = '';
+            return;
+          }
           const greetingTranscriptIsAllowed = greetingTranscriptGate.isPlaying
             && awaitingInitialGreetingTranscript;
           const transcriptIsEchoOrTooShort = aiSpeaking

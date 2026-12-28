@@ -18,6 +18,7 @@ import {
   finishCallAfterSpeech,
   InitialGreetingTranscriptGate,
   invalidateSpeechGeneration,
+  InterruptedSpeechTracker,
   isEchoLikeOrTooShortTranscript,
   isGreetingOnlyTranscript,
   isTranscriptAcceptable,
@@ -387,6 +388,22 @@ describe('Payment promise parsing and turn limits', () => {
     turns = advanceUnproductiveTurns(turns, false);
     expect(advanceUnproductiveTurns(turns, false)).toBe(MAX_UNPRODUCTIVE_TURNS);
     expect(advanceUnproductiveTurns(turns, true)).toBe(0);
+  });
+
+  it('ignores short interruptions and accepts speech at or above 2.5 seconds', () => {
+    const tracker = new InterruptedSpeechTracker();
+    tracker.onSpeechStarted(true);
+    expect(tracker.shouldDeferTranscript()).toBe(true);
+    expect(tracker.onSpeechEnded(2499)).toBe(true);
+    expect(tracker.shouldIgnoreTranscript()).toBe(true);
+    expect(tracker.shouldDeferTranscript()).toBe(false);
+
+    tracker.onSpeechStarted(false);
+    expect(tracker.shouldIgnoreTranscript()).toBe(false);
+
+    tracker.onSpeechStarted(true);
+    expect(tracker.onSpeechEnded(2500)).toBe(false);
+    expect(tracker.shouldIgnoreTranscript()).toBe(false);
   });
 
   it('reminds once after silence, ends after the next silence, and resets after speech', () => {

@@ -3,6 +3,32 @@ export const TRANSCRIPT_DEBOUNCE_MS = 800;
 export const GREETING_RESPONSE_PAUSE_MS = 1500;
 export const BARGE_IN_THRESHOLD_MS = 2500;
 
+export class InterruptedSpeechTracker {
+  private speechStartedDuringAi = false;
+  private ignoreTranscript = false;
+
+  onSpeechStarted(aiSpeaking: boolean): void {
+    this.speechStartedDuringAi = aiSpeaking;
+    this.ignoreTranscript = false;
+  }
+
+  onSpeechEnded(speechDurationMs: number): boolean {
+    const briefInterruption = this.speechStartedDuringAi
+      && speechDurationMs < BARGE_IN_THRESHOLD_MS;
+    this.speechStartedDuringAi = false;
+    this.ignoreTranscript = briefInterruption;
+    return briefInterruption;
+  }
+
+  shouldDeferTranscript(): boolean {
+    return this.speechStartedDuringAi;
+  }
+
+  shouldIgnoreTranscript(): boolean {
+    return this.ignoreTranscript;
+  }
+}
+
 export class SilenceRetryTracker {
   private reminderSent = false;
 
