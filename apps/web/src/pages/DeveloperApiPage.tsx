@@ -37,7 +37,9 @@ interface NewlyCreatedKey extends ApiKeyRecord {
   key: string;
 }
 
-const requestExample = `curl -X POST "https://api.example.com/api/v1/call-batches" \\
+const developerApiBaseUrl = 'https://ai-calling-sand.vercel.app';
+
+const requestExample = `curl -X POST "${developerApiBaseUrl}/api/v1/call-batches" \\
   -H "Authorization: Bearer pl_live_YOUR_API_KEY" \\
   -H "Content-Type: application/json" \\
   -d '{
@@ -289,7 +291,7 @@ export default function DeveloperApiPage() {
           <div><h2>Request & response</h2><p>Submit phone numbers with an audio asset ID, then poll the returned status URL for call logs.</p></div>
           <span className="developer-api__method">POST · GET</span>
         </div>
-        <p className="developer-api__endpoint"><code>POST /api/v1/call-batches</code><span>Authorization: Bearer API key</span></p>
+        <p className="developer-api__endpoint"><code>POST {developerApiBaseUrl}/api/v1/call-batches</code><span>Authorization: Bearer API key</span></p>
         <div className="developer-api__examples">
           <div><h3>Inbound JSON · create call batch</h3><pre><code>{requestExample}</code></pre></div>
           <div><h3>Outbound JSON · accepted</h3><pre><code>{acceptedExample}</code></pre></div>
@@ -298,7 +300,7 @@ export default function DeveloperApiPage() {
         <div className="developer-api__api-notes">
           <p><strong>Consent:</strong> set <code>consentConfirmed</code> only when every recipient has explicitly agreed to receive the prerecorded call. Up to 100 numbers per request; this account processes one call at a time.</p>
           <p><strong>Upload:</strong> use the Audio library above. Uploaded files are served to the calling provider through signed URLs. The API key is shown only once; store it securely on your server and never in browser code.</p>
-          <p><strong>Call logs:</strong> current results contain provider status, timestamps, duration, and status events. This prerecorded-audio endpoint does not record or transcribe the recipient.</p>
+          <p><strong>Call logs:</strong> poll <code>GET {developerApiBaseUrl}{'{statusUrl}'}</code> with the same API key. Results contain provider status, timestamps, duration, and status events. This prerecorded-audio endpoint does not record or transcribe the recipient.</p>
         </div>
       </Card>
     </InternalLayout>
