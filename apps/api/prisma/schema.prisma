@@ -13,6 +13,11 @@ enum TenantStatus {
   ARCHIVED
 }
 
+enum TenantAccountType {
+  BUSINESS
+  DEVELOPER_API
+}
+
 enum UserStatus {
   ACTIVE
   INVITED
@@ -114,6 +119,7 @@ model Tenant {
   country           String              @default("India")
   preferredLanguage String              @default("English")
   sttLanguageCode   String              @default("auto")
+  accountType       TenantAccountType   @default(BUSINESS)
   status            TenantStatus        @default(ACTIVE)
   createdAt         DateTime            @default(now())
   updatedAt         DateTime            @updatedAt
@@ -126,6 +132,8 @@ model Tenant {
   invitations       TeamInvitation[]
   audioTestBatches  AudioTestBatch[]
   audioTestCalls    AudioTestCall[]
+  apiKeys           ApiKey[]
+  apiAudioAssets    ApiAudioAsset[]
 }
 
 model Permission {
@@ -242,6 +250,10 @@ model AudioTestBatch {
   tenantId        String
   tenant          Tenant               @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   createdByUserId String
+  apiKeyId        String?
+  apiKey          ApiKey?              @relation(fields: [apiKeyId], references: [id], onDelete: SetNull)
+  audioAssetId    String?
+  audioAsset      ApiAudioAsset?       @relation(fields: [audioAssetId], references: [id], onDelete: SetNull)
   status          AudioTestBatchStatus @default(QUEUED)
   totalCalls      Int
   startedAt       DateTime?
@@ -251,6 +263,8 @@ model AudioTestBatch {
 
   @@index([tenantId, createdAt])
   @@index([tenantId, status])
+  @@index([apiKeyId, createdAt])
+  @@index([audioAssetId])
 }
 
 model AudioTestCall {
@@ -287,6 +301,35 @@ model AudioTestCallEvent {
   createdAt      DateTime      @default(now())
 
   @@index([audioTestCallId, createdAt])
+}
+
+model ApiKey {
+  id         String            @id @default(cuid())
+  tenantId   String
+  tenant     Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  name       String
+  keyPrefix  String            @unique
+  keyHash    String            @unique
+  createdAt  DateTime          @default(now())
+  lastUsedAt DateTime?
+  revokedAt  DateTime?
+  batches    AudioTestBatch[]
+
+  @@index([tenantId, createdAt])
+}
+
+model ApiAudioAsset {
+  id          String          @id @default(cuid())
+  tenantId    String
+  tenant      Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  fileName    String
+  mimeType    String
+  sizeBytes   Int
+  storagePath String
+  createdAt   DateTime        @default(now())
+  batches     AudioTestBatch[]
+
+  @@index([tenantId, createdAt])
 }
 
 model Call {

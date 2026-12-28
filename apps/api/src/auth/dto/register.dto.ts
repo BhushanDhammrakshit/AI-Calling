@@ -1,7 +1,12 @@
-import { ApiProperty } from '@nestjs/swagger';
-import { IsEmail, IsIn, IsString, MaxLength, MinLength } from 'class-validator';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { IsEmail, IsIn, IsOptional, IsString, MaxLength, MinLength, ValidateIf } from 'class-validator';
 
 export class RegisterDto {
+  @ApiPropertyOptional({ enum: ['BUSINESS', 'DEVELOPER_API'], default: 'BUSINESS' })
+  @IsOptional()
+  @IsIn(['BUSINESS', 'DEVELOPER_API'])
+  accountType?: 'BUSINESS' | 'DEVELOPER_API';
+
   @ApiProperty()
   @IsString()
   @MaxLength(200)
@@ -23,22 +28,26 @@ export class RegisterDto {
   @MaxLength(128)
   password!: string;
 
-  @ApiProperty()
+  @ApiPropertyOptional()
+  @ValidateIf((dto: RegisterDto) => dto.accountType !== 'DEVELOPER_API')
   @IsString()
   @MaxLength(32)
-  mobileNumber!: string;
+  mobileNumber?: string;
 
-  @ApiProperty()
+  @ApiPropertyOptional()
+  @ValidateIf((dto: RegisterDto) => dto.accountType !== 'DEVELOPER_API')
   @IsString()
   @MaxLength(100)
-  businessType!: string;
+  businessType?: string;
 
-  @ApiProperty()
+  @ApiPropertyOptional()
+  @ValidateIf((dto: RegisterDto) => dto.accountType !== 'DEVELOPER_API')
   @IsString()
   @MaxLength(100)
-  country!: string;
+  country?: string;
 
-  @ApiProperty()
+  @ApiPropertyOptional()
+  @ValidateIf((dto: RegisterDto) => dto.accountType !== 'DEVELOPER_API')
   @IsIn(['Hindi', 'Marathi', 'English', 'Gujarati', 'Tamil', 'Telugu', 'Kannada', 'Bengali'])
-  preferredLanguage!: string;
+  preferredLanguage?: string;
 }

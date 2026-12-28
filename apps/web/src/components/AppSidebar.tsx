@@ -17,8 +17,10 @@ import {
   ShieldCheck,
   Users,
   WalletCards,
+  Code2,
 } from 'lucide-react';
 import BrandLogo from './BrandLogo';
+import { isDeveloperApiAccount } from '../lib/session';
 
 export type AppPage =
   | 'dashboard'
@@ -32,7 +34,8 @@ export type AppPage =
   | 'agent'
   | 'compliance'
   | 'reports'
-  | 'audio-test';
+  | 'audio-test'
+  | 'developer-api';
 
 interface AppSidebarProps {
   active: AppPage;
@@ -62,12 +65,24 @@ const navigation = [
       { page: 'compliance' as const, label: 'Compliance', to: '/compliance', icon: ShieldCheck },
       { page: 'team' as const, label: 'Team', to: '/team', icon: Users },
       { page: 'profile' as const, label: 'Business profile', to: '/profile', icon: Building2 },
+      { page: 'developer-api' as const, label: 'Developer API', to: '/api', icon: Code2 },
+    ],
+  },
+];
+
+const developerNavigation = [
+  {
+    label: 'Developer',
+    items: [
+      { page: 'developer-api' as const, label: 'Developer API', to: '/api', icon: Code2 },
     ],
   },
 ];
 
 export default function AppSidebar({ active }: AppSidebarProps) {
   const navigate = useNavigate();
+  const developerOnly = isDeveloperApiAccount();
+  const sidebarNavigation = developerOnly ? developerNavigation : navigation;
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('sidebarCollapsed') === 'true');
 
   function toggleCollapsed() {
@@ -85,7 +100,11 @@ export default function AppSidebar({ active }: AppSidebarProps) {
 
   return (
     <aside className={`app-sidebar${collapsed ? ' app-sidebar--collapsed' : ''}`}>
-      <Link className="app-sidebar__brand-link" to="/dashboard" aria-label="PromiseLine overview">
+      <Link
+        className="app-sidebar__brand-link"
+        to={developerOnly ? '/api' : '/dashboard'}
+        aria-label={developerOnly ? 'Developer API workspace' : 'PromiseLine overview'}
+      >
         <BrandLogo inverse />
       </Link>
       <button
@@ -98,7 +117,7 @@ export default function AppSidebar({ active }: AppSidebarProps) {
         {collapsed ? <ChevronRight size={16} /> : <ChevronLeft size={16} />}
       </button>
       <nav className="app-sidebar__nav" aria-label="Primary navigation">
-        {navigation.map((group) => (
+        {sidebarNavigation.map((group) => (
           <div className="app-sidebar__group" key={group.label}>
             {!collapsed && <p className="app-sidebar__group-label">{group.label}</p>}
             {group.items.map(({ page, label, to, icon: Icon }) => (
@@ -115,7 +134,7 @@ export default function AppSidebar({ active }: AppSidebarProps) {
             ))}
           </div>
         ))}
-        <div className="app-sidebar__group">
+        {!developerOnly && <div className="app-sidebar__group">
           {!collapsed && <p className="app-sidebar__group-label">Workspace</p>}
           <Link
             className={`app-sidebar__link${active === 'ai-test' ? ' app-sidebar__link--active' : ''}`}
@@ -142,7 +161,7 @@ export default function AppSidebar({ active }: AppSidebarProps) {
               <WalletCards size={15} aria-hidden="true" />
             </div>
           )}
-        </div>
+        </div>}
       </nav>
       <button className="app-sidebar__logout" type="button" onClick={logout} title={collapsed ? 'Log out' : undefined}>
         <LogOut size={17} aria-hidden="true" />

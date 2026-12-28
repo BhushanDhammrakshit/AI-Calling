@@ -124,7 +124,10 @@ describe('AudioTestBatchesService', () => {
         count: jest.fn().mockResolvedValue(0),
       },
       audioTestCallEvent: { create: jest.fn().mockResolvedValue({}) },
-      audioTestBatch: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+      audioTestBatch: {
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        findUnique: jest.fn().mockResolvedValue(null),
+      },
     } as unknown as PrismaService;
     const service = new AudioTestBatchesService(prisma);
 
@@ -148,5 +151,32 @@ describe('AudioTestBatchesService', () => {
     expect(prisma.audioTestBatch.updateMany).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ status: 'COMPLETED' }),
     }));
+  });
+
+  it('automatically starts the next call for an API batch after a terminal provider status', async () => {
+    const prisma = {
+      audioTestCall: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 'call-1',
+          tenantId: 'tenant-1',
+          batchId: 'batch-1',
+        }),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        count: jest.fn().mockResolvedValue(1),
+      },
+      audioTestCallEvent: { create: jest.fn().mockResolvedValue({}) },
+      audioTestBatch: {
+        findUnique: jest.fn().mockResolvedValue({ apiKeyId: 'key-1' }),
+      },
+    } as unknown as PrismaService;
+    const service = new AudioTestBatchesService(prisma);
+    const startNext = jest.spyOn(service, 'startNext').mockResolvedValue({} as never);
+
+    await service.recordProviderStatus('call-1', {
+      CallUUID: 'provider-call-1',
+      CallStatus: 'completed',
+    });
+
+    expect(startNext).toHaveBeenCalledWith('tenant-1', 'batch-1');
   });
 });

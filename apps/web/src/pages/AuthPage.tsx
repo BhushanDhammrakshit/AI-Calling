@@ -1,7 +1,8 @@
 import { FormEvent, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { apiRequest } from '../lib/api';
 import AuthLayout from '../components/AuthLayout';
+import { getAccountType } from '../lib/session';
 
 interface LoginResponse {
   accessToken: string;
@@ -9,6 +10,7 @@ interface LoginResponse {
 }
 
 export default function AuthPage() {
+  const location = useLocation();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -25,13 +27,22 @@ export default function AuthPage() {
       });
       localStorage.setItem('accessToken', result.accessToken);
       localStorage.setItem('refreshToken', result.refreshToken);
-      window.location.assign('/dashboard');
+      const requestedPath = new URLSearchParams(location.search).get('next');
+      const destination = requestedPath?.startsWith('/') && !requestedPath.startsWith('//')
+        ? requestedPath
+        : getAccountType(result.accessToken) === 'DEVELOPER_API' ? '/api' : '/dashboard';
+      window.location.assign(destination);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Login failed');
     } finally {
       setIsSubmitting(false);
     }
   }
+
+  const isDeveloperApiFlow = new URLSearchParams(location.search).get('next') === '/api';
+  const registerPath = isDeveloperApiFlow
+    ? '/register?accountType=DEVELOPER_API&next=%2Fapi'
+    : `/register${location.search}`;
 
   return (
     <AuthLayout mode="login">
@@ -69,7 +80,7 @@ export default function AuthPage() {
         </button>
       </form>
       <p className="auth-switch">
-        New to PromiseLine? <Link to="/register">Create an account</Link>
+        New to PromiseLine? <Link to={registerPath}>Create an account</Link>
       </p>
     </AuthLayout>
   );

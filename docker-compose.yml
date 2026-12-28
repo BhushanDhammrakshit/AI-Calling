@@ -36,6 +36,8 @@ services:
       REDIS_URL: redis://redis:6379
     ports:
       - "3001:3001"
+    volumes:
+      - api-audio-data:/app/apps/api/public/uploads/audio
     depends_on:
       postgres:
         condition: service_healthy
@@ -70,3 +72,4 @@ services:
 
 volumes:
   postgres-data:
+  api-audio-data:

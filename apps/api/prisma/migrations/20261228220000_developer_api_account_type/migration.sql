@@ -1,0 +1,4 @@
+CREATE TYPE "TenantAccountType" AS ENUM ('BUSINESS', 'DEVELOPER_API');
+
+ALTER TABLE "Tenant"
+  ADD COLUMN "accountType" "TenantAccountType" NOT NULL DEFAULT 'BUSINESS';

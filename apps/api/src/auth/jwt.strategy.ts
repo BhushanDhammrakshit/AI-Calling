@@ -7,6 +7,7 @@ interface JwtPayload {
   sub: string;
   tenantId: string;
   role: string;
+  accountType?: 'BUSINESS' | 'DEVELOPER_API';
   permissions?: string[];
 }
 
@@ -31,6 +32,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       tenantId: payload.tenantId,
       role: payload.role,
       permissions: payload.permissions ?? [],
+      accountType: payload.accountType === 'DEVELOPER_API' ? 'DEVELOPER_API' : 'BUSINESS',
     };
   }
 }

@@ -5,6 +5,7 @@ export interface AuthenticatedPrincipal {
   tenantId: string;
   role: string;
   permissions: string[];
+  accountType?: 'BUSINESS' | 'DEVELOPER_API';
 }
 
 @Injectable({ scope: Scope.REQUEST })

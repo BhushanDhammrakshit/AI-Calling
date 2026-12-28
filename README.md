@@ -52,6 +52,8 @@ The frontend deployment does not host the API, database, or worker. Deploy those
 - Add customers or import a CSV (required headers: `customerName,mobileNumber`; optional headers: `email,preferredLanguage,contractNumber,pendingAmount,dueDate,consentStatus,consentSource`). Consent defaults to unverified. A consent source is required to mark a customer as consented.
 - Create a draft campaign and manually start it. Only customers with recorded consent who have not opted out are eligible.
 - View call history with persisted transcripts, summaries, outcomes, and timestamps. Actionable call outcomes automatically create linked follow-ups, and extracted payment promises create commitments when a valid amount and promise date are available.
+- Open **Developer API** from the landing page or workspace to create an API key, upload MP3/WAV audio, inspect usage, and integrate prerecorded outbound batches using the `/api/v1/call-batches` endpoints. Store keys securely and obtain explicit consent from every recipient.
+- Choosing the Developer API sign-up creates a separate `DEVELOPER_API` account. It gets only the API workspace in the dashboard and cannot access business workspace routes; standard registrations remain `BUSINESS` accounts.
 - Record follow-ups and payment commitments manually, and invite workspace users from Team. Invitations are one-time links that expire after 24 hours; email delivery is not configured, so share them through a trusted channel.
 
 ## Plivo and Sarvam setup
@@ -64,9 +66,11 @@ For a Vercel API deployment, apply pending database migrations before using audi
 
 Campaigns can be started manually 24 hours a day. Call recording is disabled; audio is streamed for live conversation and the conversation transcript and AI summary are persisted. The app enforces its own recorded-consent and opt-out flags, but does not check telecom DND registries or verify provider/regulatory registrations. Confirm the applicable consent, DND, telecom, and privacy requirements before making real calls.
 
+The Developer API supports prerecorded audio playback and reports provider call status/duration; it does not record or transcribe the recipient. Docker Compose stores uploaded recordings in the persistent `api-audio-data` volume. For production, configure `AUDIO_UPLOAD_DIR` to durable storage accessible to the API instance and Plivo through signed public HTTPS URLs. Do not use an ephemeral serverless filesystem for uploaded recordings.
+
 ### Render AgentStream
 
-Deploy the root `render.yaml` blueprint as a **Web Service**. It builds `apps/worker/Dockerfile` and uses Render's `PORT`; set `AGENTSTREAM_PUBLIC_URL` to the resulting public `wss://<service>.onrender.com/agent` URL. Configure `DATABASE_URL`, a reachable managed `REDIS_URL` (never localhost), `API_PUBLIC_URL`, `AGENTSTREAM_SECRET`, the three `PLIVO_*` values, and `SARVAM_API_KEY` in Render's environment. Set `WORKER_REGION` and `REDIS_REGION` to the deployed regions; the worker logs a warning when the values are missing or differ. Keep Redis and the AgentStream worker co-located to avoid cross-region call-context latency. Apply pending database migrations (including `20261216100000_add_tenant_stt_language`, `20261216140000_call_ai_turn_logs`, and `20261228180000_audio_test_call_batches`) before deploying. Keep `SARVAM_STT_MODE=legacy` when realtime STT access is unavailable; set it to `realtime` only for an account authorized for that endpoint. Choose `auto`, `mr-IN`, `hi-IN`, or `en-IN` per tenant under Business Profile → Speech recognition language. Leave `SARVAM_STT_DUMP_AUDIO=false` except for temporary audio debugging.
+Deploy the root `render.yaml` blueprint as a **Web Service**. It builds `apps/worker/Dockerfile` and uses Render's `PORT`; set `AGENTSTREAM_PUBLIC_URL` to the resulting public `wss://<service>.onrender.com/agent` URL. Configure `DATABASE_URL`, a reachable managed `REDIS_URL` (never localhost), `API_PUBLIC_URL`, `AGENTSTREAM_SECRET`, the three `PLIVO_*` values, and `SARVAM_API_KEY` in Render's environment. Set `WORKER_REGION` and `REDIS_REGION` to the deployed regions; the worker logs a warning when the values are missing or differ. Keep Redis and the AgentStream worker co-located to avoid cross-region call-context latency. Apply pending database migrations (including `20261216100000_add_tenant_stt_language`, `20261216140000_call_ai_turn_logs`, `20261228180000_audio_test_call_batches`, `20261228210000_developer_api`, and `20261228220000_developer_api_account_type`) before deploying. Keep `SARVAM_STT_MODE=legacy` when realtime STT access is unavailable; set it to `realtime` only for an account authorized for that endpoint. Choose `auto`, `mr-IN`, `hi-IN`, or `en-IN` per tenant under Business Profile → Speech recognition language. Leave `SARVAM_STT_DUMP_AUDIO=false` except for temporary audio debugging.
 
 The default worker entry point starts the call worker and AgentStream in the same process, so it can reuse the in-memory STT prewarm socket. If you split those services into separate processes, do not enable `agentStreamInSameProcess` when creating the call worker; the prewarm registry is process-local and cannot be shared through Redis.
 
@@ -86,6 +90,7 @@ The default worker entry point starts the call worker and AgentStream in the sam
 | `PORT` | API port |
 | `VITE_API_URL` | Browser-visible API base URL |
 | `API_PUBLIC_URL` | Public HTTPS API URL used for Plivo callbacks |
+| `AUDIO_UPLOAD_DIR` | Optional durable directory for customer-uploaded API audio |
 | `WEB_PUBLIC_URL` | Frontend URL used to construct team invitations |
 | `PLIVO_AUTH_ID`, `PLIVO_AUTH_TOKEN` | Plivo account credentials |
 | `PLIVO_CALLER_ID` | Plivo voice-enabled caller ID |

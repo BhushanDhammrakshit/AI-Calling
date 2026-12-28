@@ -5,6 +5,7 @@ import {
   BarChart3,
   CalendarCheck,
   Check,
+  Code2,
   ChevronDown,
   CircleUserRound,
   Languages,
@@ -160,6 +161,7 @@ export default function LandingPage() {
           <Link to="/" aria-label="PromiseLine home"><BrandLogo inverse /></Link>
           <div className="hidden items-center gap-8 lg:flex">
             <a href="#product">Product</a>
+            <a href="#developer-api">Calling API</a>
             <a href="#how-it-works">How it works</a>
             <a href="#pricing">Pricing</a>
             <a href="#faq">FAQ</a>
@@ -274,6 +276,31 @@ export default function LandingPage() {
               </article>
             );
           })}
+        </div>
+      </section>
+
+      <section id="developer-api" className="section-shell section-shell--border">
+        <div className="developer-api-promo" data-reveal>
+          <div className="developer-api-promo__copy">
+            <span className="developer-api-promo__icon"><Code2 size={20} /></span>
+            <p className="section-kicker">For developers</p>
+            <h2>Make a call from your own product.</h2>
+            <p>Upload a recording, create an API key, and submit phone numbers from your backend. Get per-number call status and duration back as JSON.</p>
+            <div className="developer-api-promo__actions">
+              <Link className="gradient-button" to="/api">Explore the calling API <ArrowRight size={17} /></Link>
+              <Link className="ghost-button" to="/register?next=%2Fapi">Create an account</Link>
+            </div>
+            <span className="developer-api-promo__note"><ShieldCheck size={14} /> API access, usage metrics, and call logs in your workspace</span>
+          </div>
+          <div className="developer-api-promo__code">
+            <div><i /><i /><i /><span>POST /api/v1/call-batches</span></div>
+            <pre><code>{`{
+  "audioId": "YOUR_AUDIO_ID",
+  "phoneNumbers": ["+919876543210"],
+  "consentConfirmed": true
+}`}</code></pre>
+            <footer><span>202 Accepted</span><span>{'{ batchId, statusUrl }'}</span></footer>
+          </div>
         </div>
       </section>
 
@@ -411,7 +438,7 @@ export default function LandingPage() {
           <div><h3>Product</h3><a href="#product">Features</a><a href="#how-it-works">How it works</a><a href="#pricing">Pricing</a></div>
           <div><h3>Company</h3><a href="#conversation">Sample call</a><a href="#trust">About</a><a href="#faq">Support</a></div>
           <div><h3>Legal</h3><a href="#trust">Privacy</a><a href="#trust">Terms</a><a href="#trust">Responsible use</a></div>
-          <div><h3>Resources</h3><a href="#faq">Documentation</a><a href="#conversation">Call examples</a><a href="#trust">Compliance</a></div>
+          <div><h3>Resources</h3><a href="#developer-api">Calling API</a><a href="#conversation">Call examples</a><a href="#trust">Compliance</a></div>
         </div>
         <div className="footer-bottom"><span>© 2026 PromiseLine. All rights reserved.</span><span>Built for respectful conversations.</span></div>
       </footer>

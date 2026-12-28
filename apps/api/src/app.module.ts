@@ -14,6 +14,7 @@ import { OperationsModule } from './operations/operations.module';
 import { TeamModule } from './team/team.module';
 import { AiTestModule } from './ai-test/ai-test.module';
 import { ProfileModule } from './profile/profile.module';
+import { AccountScopeGuard } from './auth/account-scope.guard';
 
 @Module({
   imports: [
@@ -34,6 +35,7 @@ import { ProfileModule } from './profile/profile.module';
   providers: [
     { provide: APP_GUARD, useClass: ThrottlerGuard },
     { provide: APP_GUARD, useClass: JwtAuthGuard },
+    { provide: APP_GUARD, useClass: AccountScopeGuard },
   ],
 })
 export class AppModule {}

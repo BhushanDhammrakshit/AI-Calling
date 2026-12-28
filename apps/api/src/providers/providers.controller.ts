@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Get, Header, InternalServerErrorException, Post, Query, Req, StreamableFile, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Header, InternalServerErrorException, Param, Post, Query, Req, StreamableFile, UnauthorizedException } from '@nestjs/common';
 import { createHmac } from 'crypto';
 import { createReadStream, existsSync } from 'fs';
 import { performance } from 'node:perf_hooks';
@@ -8,6 +8,8 @@ import { PrismaService } from '../prisma/prisma.service';
 import { Public } from '../auth/public.decorator';
 import { CallStatus } from '../prisma-enums';
 import { verifyPlivoWebhook } from './plivo-signature';
+import { ApiPlatformService } from './api-platform.service';
+import { verifyAudioAssetSignature } from './audio-signature';
 
 const providerStatuses: Record<string, CallStatus> = {
   queued: CallStatus.INITIATED,
@@ -42,7 +44,10 @@ function allowedStatusTransitions(status: CallStatus): CallStatus[] {
 
 @Controller('providers/plivo')
 export class ProvidersController {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly api: ApiPlatformService,
+  ) {}
 
   @Public()
   @Get('test-audio.mp3')
@@ -63,16 +68,45 @@ export class ProvidersController {
   }
 
   @Public()
+  @Get('audio/:assetId')
+  async uploadedAudio(
+    @Param('assetId') assetId: string,
+    @Query('expiresAt') expiresAt: string,
+    @Query('signature') signature: string,
+  ): Promise<StreamableFile> {
+    if (!expiresAt || !signature) throw new UnauthorizedException('Audio access signature is required');
+    const audio = await this.api.getPublicAudio(assetId, expiresAt, signature);
+    return new StreamableFile(audio.buffer, { type: audio.mimeType });
+  }
+
+  @Public()
   @Post('test-answer')
   @Header('Content-Type', 'text/xml')
-  testAnswer(@Req() request: Request, @Body() body: Record<string, unknown>): string {
+  testAnswer(
+    @Req() request: Request,
+    @Body() body: Record<string, unknown>,
+    @Query('audioAssetId') audioAssetId?: string,
+    @Query('expiresAt') expiresAt?: string,
+    @Query('signature') signature?: string,
+  ): string {
     this.verifyWebhook(request, body);
     const apiPublicUrl = (process.env.API_PUBLIC_URL ?? '').replace(/\/$/, '');
     if (!apiPublicUrl) throw new BadRequestException('API_PUBLIC_URL is not configured');
+    const hasUploadedAudio = Boolean(audioAssetId || expiresAt || signature);
+    if (hasUploadedAudio && (!audioAssetId || !expiresAt || !signature)) {
+      throw new BadRequestException('Uploaded audio URL is incomplete');
+    }
+    if (audioAssetId && expiresAt && signature
+      && !verifyAudioAssetSignature(audioAssetId, expiresAt, signature)) {
+      throw new UnauthorizedException('Invalid uploaded audio signature');
+    }
+    const audioUrl = audioAssetId && expiresAt && signature
+      ? `${apiPublicUrl}/api/providers/plivo/audio/${encodeURIComponent(audioAssetId)}?expiresAt=${encodeURIComponent(expiresAt)}&signature=${encodeURIComponent(signature)}`
+      : `${apiPublicUrl}/api/providers/plivo/test-audio.mp3`;
     return [
       '<?xml version="1.0" encoding="UTF-8"?>',
       '<Response>',
-      `  <Play>${this.escapeXml(`${apiPublicUrl}/api/providers/plivo/test-audio.mp3`)}</Play>`,
+      `  <Play>${this.escapeXml(audioUrl)}</Play>`,
       '</Response>',
     ].join('');
   }

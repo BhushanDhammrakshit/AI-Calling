@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { CallStatus } from '../prisma-enums';
 import { PrismaService } from '../prisma/prisma.service';
+import { signAudioAssetId } from './audio-signature';
 
 const providerStatuses: Record<string, CallStatus> = {
   queued: CallStatus.INITIATED,
@@ -48,6 +49,7 @@ export class AudioTestBatchesService {
     userId: string,
     inputNumbers: string[],
     consentConfirmed: boolean,
+    options: { apiKeyId?: string; audioAssetId?: string } = {},
   ) {
     if (!consentConfirmed) {
       throw new BadRequestException('Confirm that every recipient has explicitly consented to this call');
@@ -68,6 +70,8 @@ export class AudioTestBatchesService {
       data: {
         tenantId,
         createdByUserId: userId,
+        apiKeyId: options.apiKeyId,
+        audioAssetId: options.audioAssetId,
         totalCalls: numbers.length,
         calls: {
           create: numbers.map((phoneNumber, position) => ({
@@ -119,10 +123,20 @@ export class AudioTestBatchesService {
     return batch;
   }
 
-  async startNext(tenantId: string, batchId: string) {
+  async startNext(
+    tenantId: string,
+    batchId: string,
+  ): Promise<Awaited<ReturnType<AudioTestBatchesService['getBatch']>>> {
     const batch = await this.prisma.audioTestBatch.findFirst({
       where: { id: batchId, tenantId },
-      select: { id: true, status: true, startedAt: true, totalCalls: true },
+      select: {
+        id: true,
+        status: true,
+        startedAt: true,
+        totalCalls: true,
+        audioAssetId: true,
+        apiKeyId: true,
+      },
     });
     if (!batch) throw new NotFoundException('Audio test batch not found');
     if (batch.status === 'COMPLETED') return this.getBatch(tenantId, batchId);
@@ -169,7 +183,8 @@ export class AudioTestBatchesService {
       },
     });
 
-    await this.submitCall(nextCall.id, nextCall.phoneNumber);
+    const submitted = await this.submitCall(nextCall.id, nextCall.phoneNumber, batch.audioAssetId);
+    if (!submitted && batch.apiKeyId) return this.startNext(tenantId, batchId);
     return this.getBatch(tenantId, batchId);
   }
 
@@ -232,12 +247,23 @@ export class AudioTestBatchesService {
           data: { status: 'COMPLETED', completedAt: now },
         });
       }
+      const batch = await this.prisma.audioTestBatch.findUnique({
+        where: { id: call.batchId },
+        select: { apiKeyId: true },
+      });
+      if (batch?.apiKeyId && remainingCalls > 0) {
+        await this.startNext(call.tenantId, call.batchId);
+      }
     }
 
     return { received: true };
   }
 
-  private async submitCall(testCallId: string, phoneNumber: string): Promise<void> {
+  private async submitCall(
+    testCallId: string,
+    phoneNumber: string,
+    audioAssetId: string | null,
+  ): Promise<boolean> {
     let requestId: string | undefined;
     try {
       const authId = process.env.PLIVO_AUTH_ID;
@@ -250,6 +276,13 @@ export class AudioTestBatchesService {
 
       const statusUrl = new URL('/api/providers/plivo/test-call-batches/status', apiPublicUrl);
       statusUrl.searchParams.set('testCallId', testCallId);
+      const answerUrl = new URL('/api/providers/plivo/test-answer', apiPublicUrl);
+      if (audioAssetId) {
+        const expiresAt = String(Date.now() + 30 * 60 * 1000);
+        answerUrl.searchParams.set('audioAssetId', audioAssetId);
+        answerUrl.searchParams.set('expiresAt', expiresAt);
+        answerUrl.searchParams.set('signature', signAudioAssetId(audioAssetId, expiresAt));
+      }
       const response = await fetch(`https://api.plivo.com/v1/Account/${encodeURIComponent(authId)}/Call/`, {
         method: 'POST',
         headers: {
@@ -259,7 +292,7 @@ export class AudioTestBatchesService {
         body: new URLSearchParams({
           from,
           to: phoneNumber,
-          answer_url: `${apiPublicUrl}/api/providers/plivo/test-answer`,
+          answer_url: answerUrl.toString(),
           answer_method: 'POST',
           ring_url: statusUrl.toString(),
           ring_method: 'POST',
@@ -301,7 +334,7 @@ export class AudioTestBatchesService {
           detail,
         },
       });
-      return;
+      return false;
     }
 
     await this.prisma.audioTestCall.update({
@@ -320,6 +353,7 @@ export class AudioTestBatchesService {
           : 'Plivo accepted the call request.',
       },
     });
+    return true;
   }
 
   private readValue(body: Record<string, unknown>, ...keys: string[]): string | undefined {

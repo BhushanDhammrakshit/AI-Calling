@@ -11,6 +11,8 @@ Swagger is available at `/docs` when the API is running.
 - `POST /api/auth/forgot-password`
 - `POST /api/auth/reset-password`
 
+Registration accepts optional `accountType: "BUSINESS" | "DEVELOPER_API"`; omitted values create a business account. The Developer API sign-up flow sets `DEVELOPER_API`, which is restricted to the Developer API workspace and calling API endpoints.
+
 ## Customers
 
 - `GET /api/customers`
@@ -46,6 +48,30 @@ Swagger is available at `/docs` when the API is running.
 - `POST /api/providers/plivo/test-call-batches/status` (signed Plivo status callback)
 
 All protected routes require `Authorization: Bearer <access-token>`. The tenant is derived exclusively from the verified JWT payload.
+
+## Calling API for integrations
+
+Sign in to the workspace and open **Developer API** to create/revoke keys, upload MP3/WAV audio, and view usage. A newly created key is displayed once; store it securely on your server.
+
+- `GET /api/developer/api-keys`, `POST /api/developer/api-keys`, `POST /api/developer/api-keys/:keyId/revoke`
+- `GET /api/developer/audio`, `POST /api/developer/audio` (`multipart/form-data`, field `file`, MP3/WAV up to 25 MB)
+- `GET /api/developer/usage`
+- `POST /api/v1/call-batches` (API-key bearer authentication; 202 response)
+- `GET /api/v1/call-batches/:batchId` (API-key bearer authentication)
+
+Submit a call batch with:
+
+```json
+{
+  "audioId": "audio asset ID from the Developer API page",
+  "phoneNumbers": ["+919876543210"],
+  "consentConfirmed": true
+}
+```
+
+The create response includes a `batchId`, current `status`, and relative `statusUrl`. Poll that URL with the same API key for provider statuses, call duration, timestamps, and event history. The integration currently allows up to 100 numbers per batch and runs calls one at a time for each workspace. The caller ID and Plivo credentials are configured by the service operator. These prerecorded calls do not record or transcribe recipient audio.
+
+Uploaded audio is stored under `AUDIO_UPLOAD_DIR` (default: `apps/api/public/uploads/audio` when running from the repository root). Docker Compose mounts a persistent local volume for this directory. Production deployments must configure durable shared storage for uploaded audio; an ephemeral serverless filesystem is not suitable. Plivo must be able to reach `API_PUBLIC_URL` over public HTTPS to fetch short-lived signed audio URLs.
 
 Customers must have `consentStatus: "CONSENTED"`, a recorded consent source, and no opt-out timestamp to be included in a campaign. Campaigns are drafts until explicitly started by an authenticated user. Plivo/Sarvam credentials and public HTTPS/WSS endpoints must be configured before starting calls. Customer import request bodies use `{ "customers": [...] }`.
 

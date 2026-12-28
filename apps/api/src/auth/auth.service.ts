@@ -25,6 +25,7 @@ export class AuthService {
   ) {}
 
   async register(dto: RegisterDto): Promise<Tokens & { tenantId: string }> {
+    const accountType = dto.accountType ?? 'BUSINESS';
     const normalizedEmail = dto.email.trim().toLowerCase();
     const existingUser = await this.prisma.user.findFirst({
       where: { email: normalizedEmail, deletedAt: null },
@@ -45,9 +46,10 @@ export class AuthService {
         data: {
           name: dto.businessName,
           slug,
-          businessType: dto.businessType,
-          country: dto.country,
-          preferredLanguage: dto.preferredLanguage,
+          businessType: dto.businessType ?? 'Developer API',
+          country: dto.country ?? 'India',
+          preferredLanguage: dto.preferredLanguage ?? 'English',
+          accountType,
         },
       });
       const ownerRole =
@@ -59,7 +61,7 @@ export class AuthService {
           roleId: ownerRole.id,
           name: dto.ownerName,
           email: normalizedEmail,
-          mobileNumber: dto.mobileNumber,
+          mobileNumber: dto.mobileNumber ?? null,
           passwordHash,
         },
       });
@@ -72,7 +74,10 @@ export class AuthService {
         sub: result.user.id,
         tenantId: result.tenant.id,
         role: 'Business Owner',
-        permissions: ['customers:*', 'agents:*', 'campaigns:*', 'calls:*', 'billing:*'],
+        permissions: accountType === 'DEVELOPER_API'
+          ? ['developer-api:*']
+          : ['customers:*', 'agents:*', 'campaigns:*', 'calls:*', 'billing:*'],
+        accountType,
       })),
     };
   }
@@ -82,7 +87,7 @@ export class AuthService {
     const now = new Date();
     const invitation = await this.prisma.teamInvitation.findUnique({
       where: { tokenHash },
-      include: { role: true },
+      include: { role: true, tenant: { select: { accountType: true } } },
     });
     if (!invitation || invitation.acceptedAt || invitation.expiresAt <= now) {
       throw new UnauthorizedException('Invitation is invalid or expired');
@@ -122,6 +127,7 @@ export class AuthService {
       tenantId: user.tenantId,
       role: invitation.role.name,
       permissions: permissions.map((permission) => permission.key),
+      accountType: invitation.tenant.accountType,
     });
   }
 
@@ -148,6 +154,7 @@ export class AuthService {
       tenantId: user.tenantId,
       role: user.role.name,
       permissions: permissions.map((permission) => permission.key),
+      accountType: user.tenant.accountType,
     });
   }
 
@@ -177,6 +184,7 @@ export class AuthService {
       tenantId: stored.tenantId,
       role: stored.user.role.name,
       permissions: permissions.map((permission) => permission.key),
+      accountType: stored.user.tenant.accountType,
     });
 
     await this.prisma.refreshToken.update({

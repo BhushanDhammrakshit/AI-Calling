@@ -1,7 +1,8 @@
 import { FormEvent, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { apiRequest } from '../lib/api';
 import AuthLayout from '../components/AuthLayout';
+import { getAccountType, type AccountType } from '../lib/session';
 
 interface RegisterResponse {
   accessToken: string;
@@ -20,6 +21,13 @@ const languages = [
 ];
 
 export default function RegisterPage() {
+  const location = useLocation();
+  const [accountType, setAccountType] = useState<AccountType>(() => (
+    new URLSearchParams(location.search).get('accountType') === 'DEVELOPER_API'
+      ? 'DEVELOPER_API'
+      : 'BUSINESS'
+  ));
+  const developerApiSignup = accountType === 'DEVELOPER_API';
   const [form, setForm] = useState({
     businessName: '',
     ownerName: '',
@@ -39,13 +47,34 @@ export default function RegisterPage() {
     setIsSubmitting(true);
 
     try {
+      const registrationData = {
+        businessName: form.businessName,
+        ownerName: form.ownerName,
+        email: form.email,
+        password: form.password,
+        accountType,
+        ...(developerApiSignup ? {} : {
+          mobileNumber: form.mobileNumber,
+          businessType: form.businessType,
+          country: form.country,
+          preferredLanguage: form.preferredLanguage,
+        }),
+      };
       const result = await apiRequest<RegisterResponse>('/auth/register', {
         method: 'POST',
-        body: JSON.stringify(form),
+        body: JSON.stringify(registrationData),
       });
       localStorage.setItem('accessToken', result.accessToken);
       localStorage.setItem('refreshToken', result.refreshToken);
-      window.location.assign('/dashboard');
+      const requestedPath = new URLSearchParams(location.search).get('next');
+      const validRequestedPath = requestedPath?.startsWith('/')
+        && !requestedPath.startsWith('//')
+        && (developerApiSignup || requestedPath !== '/api')
+        ? requestedPath
+        : null;
+      const destination = validRequestedPath
+        ?? (getAccountType(result.accessToken) === 'DEVELOPER_API' ? '/api' : '/dashboard');
+      window.location.assign(destination);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Registration failed');
     } finally {
@@ -60,14 +89,47 @@ export default function RegisterPage() {
   return (
     <AuthLayout mode="register">
       <div className="auth-card__heading">
-        <p>Start your workspace</p>
-        <h2>Create your PromiseLine account</h2>
-        <span>Set up your business workspace in a few steps.</span>
+        <p>{developerApiSignup ? 'Developer API' : 'Start your workspace'}</p>
+        <h2>{developerApiSignup ? 'Create a developer account' : 'Create your PromiseLine account'}</h2>
+        <span>
+          {developerApiSignup
+            ? 'Get an API-only workspace for keys, audio uploads, and call usage.'
+            : 'Set up your business workspace in a few steps.'}
+        </span>
       </div>
       <form onSubmit={submit} className="auth-form">
+        <fieldset className="auth-account-type">
+          <legend>Account type <span>*</span></legend>
+          <div className="auth-account-type__options">
+            <label className={`auth-account-type__option${!developerApiSignup ? ' is-selected' : ''}`}>
+              <input
+                type="radio"
+                name="accountType"
+                value="BUSINESS"
+                checked={!developerApiSignup}
+                onChange={() => setAccountType('BUSINESS')}
+              />
+              <span>
+                <strong>Business</strong>
+              </span>
+            </label>
+            <label className={`auth-account-type__option${developerApiSignup ? ' is-selected' : ''}`}>
+              <input
+                type="radio"
+                name="accountType"
+                value="DEVELOPER_API"
+                checked={developerApiSignup}
+                onChange={() => setAccountType('DEVELOPER_API')}
+              />
+              <span>
+                <strong>Developer API</strong>
+              </span>
+            </label>
+          </div>
+        </fieldset>
         <div className="auth-form__grid">
           <label>
-            Business name <span>*</span>
+            {developerApiSignup ? 'Workspace name' : 'Business name'} <span>*</span>
             <input
               maxLength={200}
               autoComplete="organization"
@@ -113,47 +175,51 @@ export default function RegisterPage() {
               placeholder="8 characters minimum"
             />
           </label>
-          <label>
-            Mobile number <span>*</span>
-            <input
-              type="tel"
-              maxLength={32}
-              autoComplete="tel"
-              required
-              value={form.mobileNumber}
-              onChange={(event) => updateField('mobileNumber', event.target.value)}
-              placeholder="+91 98765 43210"
-            />
-          </label>
-          <label>
-            Business type <span>*</span>
-            <input
-              maxLength={100}
-              required
-              value={form.businessType}
-              onChange={(event) => updateField('businessType', event.target.value)}
-              placeholder="e.g. Fintech"
-            />
-          </label>
-          <label>
-            Country <span>*</span>
-            <input
-              maxLength={100}
-              autoComplete="country-name"
-              required
-              value={form.country}
-              onChange={(event) => updateField('country', event.target.value)}
-            />
-          </label>
-          <label>
-            Preferred language <span>*</span>
-            <select
-              value={form.preferredLanguage}
-              onChange={(event) => updateField('preferredLanguage', event.target.value)}
-            >
-              {languages.map((language) => <option key={language}>{language}</option>)}
-            </select>
-          </label>
+          {!developerApiSignup && (
+            <>
+              <label>
+                Mobile number <span>*</span>
+                <input
+                  type="tel"
+                  maxLength={32}
+                  autoComplete="tel"
+                  required
+                  value={form.mobileNumber}
+                  onChange={(event) => updateField('mobileNumber', event.target.value)}
+                  placeholder="+91 98765 43210"
+                />
+              </label>
+              <label>
+                Business type <span>*</span>
+                <input
+                  maxLength={100}
+                  required
+                  value={form.businessType}
+                  onChange={(event) => updateField('businessType', event.target.value)}
+                  placeholder="e.g. Fintech"
+                />
+              </label>
+              <label>
+                Country <span>*</span>
+                <input
+                  maxLength={100}
+                  autoComplete="country-name"
+                  required
+                  value={form.country}
+                  onChange={(event) => updateField('country', event.target.value)}
+                />
+              </label>
+              <label>
+                Preferred language <span>*</span>
+                <select
+                  value={form.preferredLanguage}
+                  onChange={(event) => updateField('preferredLanguage', event.target.value)}
+                >
+                  {languages.map((language) => <option key={language}>{language}</option>)}
+                </select>
+              </label>
+            </>
+          )}
         </div>
         {error && <p role="alert" className="auth-error">{error}</p>}
         <button
@@ -165,7 +231,7 @@ export default function RegisterPage() {
         </button>
       </form>
       <p className="auth-switch">
-        Already have an account? <Link to="/login">Sign in</Link>
+        Already have an account? <Link to={`/login${location.search}`}>Sign in</Link>
       </p>
     </AuthLayout>
   );

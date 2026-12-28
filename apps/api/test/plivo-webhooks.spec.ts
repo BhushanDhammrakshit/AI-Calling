@@ -99,7 +99,7 @@ describe('ProvidersController', () => {
   });
 
   it('streams the test recording from the API public directory', async () => {
-    const controller = new ProvidersController({} as never);
+    const controller = new ProvidersController({} as never, {} as never);
     const chunks: Buffer[] = [];
 
     for await (const chunk of controller.testAudio().getStream()) {
@@ -119,7 +119,7 @@ describe('ProvidersController', () => {
       'test-auth-token',
       body,
     );
-    const controller = new ProvidersController({} as never);
+    const controller = new ProvidersController({} as never, {} as never);
     const request = requestWithHeaders(path, {
       'x-plivo-signature-v3': signature,
       'x-plivo-signature-v3-nonce': nonce,
@@ -141,7 +141,7 @@ describe('ProvidersController', () => {
       'test-auth-token',
       body,
     );
-    const controller = new ProvidersController({} as never);
+    const controller = new ProvidersController({} as never, {} as never);
     const request = requestWithHeaders(path, {
       'x-plivo-signature-v3': signature,
       'x-plivo-signature-v3-nonce': nonce,
@@ -158,7 +158,7 @@ describe('ProvidersController', () => {
   });
 
   it('rejects an invalid answer signature', () => {
-    const controller = new ProvidersController({} as never);
+    const controller = new ProvidersController({} as never, {} as never);
     const request = requestWithHeaders('/api/providers/plivo/answer?callId=call-1', {
       'x-plivo-signature-v3': 'invalid',
       'x-plivo-signature-v3-nonce': 'nonce',
@@ -192,7 +192,7 @@ describe('ProvidersController', () => {
       'test-auth-token',
       body,
     );
-    const controller = new ProvidersController(prisma as never);
+    const controller = new ProvidersController(prisma as never, {} as never);
     const request = requestWithHeaders(path, {
       'x-plivo-signature-v3': signature,
       'x-plivo-signature-v3-nonce': nonce,
@@ -223,7 +223,7 @@ describe('ProvidersController', () => {
       'test-auth-token',
       body,
     );
-    const controller = new ProvidersController(prisma as never);
+    const controller = new ProvidersController(prisma as never, {} as never);
     const request = requestWithHeaders(path, {
       'x-plivo-signature-v3': signature,
       'x-plivo-signature-v3-nonce': nonce,
@@ -263,7 +263,7 @@ describe('ProvidersController', () => {
       'test-auth-token',
       body,
     );
-    const controller = new ProvidersController(prisma as never);
+    const controller = new ProvidersController(prisma as never, {} as never);
     const request = requestWithHeaders(path, {
       'x-plivo-signature-v3': signature,
       'x-plivo-signature-v3-nonce': nonce,

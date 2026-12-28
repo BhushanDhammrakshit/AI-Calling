@@ -3,6 +3,7 @@ import { Link, useLocation } from 'react-router-dom';
 import { Command, Moon, Search, Sun, X } from 'lucide-react';
 import AppSidebar, { AppPage } from './AppSidebar';
 import { PageHeader } from './InternalUi';
+import { isDeveloperApiAccount } from '../lib/session';
 
 interface InternalLayoutProps {
   active: AppPage;
@@ -27,6 +28,7 @@ const pages = [
   { title: 'Team', to: '/team' },
   { title: 'Business profile', to: '/profile' },
   { title: 'Test AI', to: '/ai-test' },
+  { title: 'Developer API', to: '/api' },
 ];
 
 export default function InternalLayout({
@@ -40,13 +42,16 @@ export default function InternalLayout({
   providerStatus,
 }: InternalLayoutProps) {
   const location = useLocation();
+  const developerOnly = isDeveloperApiAccount();
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [darkMode, setDarkMode] = useState(() => localStorage.getItem('promiseLineTheme') === 'dark');
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const filteredPages = useMemo(
-    () => pages.filter((page) => page.title.toLowerCase().includes(searchTerm.toLowerCase())),
-    [searchTerm],
+    () => pages
+      .filter((page) => !developerOnly || page.to === '/api')
+      .filter((page) => page.title.toLowerCase().includes(searchTerm.toLowerCase())),
+    [developerOnly, searchTerm],
   );
 
   useEffect(() => {
@@ -84,18 +89,21 @@ export default function InternalLayout({
                 <span aria-hidden="true" />Provider {providerStatus.toLowerCase()}
               </span>
             )}
-            <div className="pl-notifications">
+            {!developerOnly && <div className="pl-notifications">
               <button className="pl-icon-button" type="button" aria-label="Notifications" aria-expanded={notificationsOpen} onClick={() => setNotificationsOpen((open) => !open)}>
                 <span className="pl-notification-dot" aria-hidden="true" />
                 <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" /></svg>
               </button>
               {notificationsOpen && <div className="pl-popover"><strong>You’re all caught up</strong><p>New call and payment updates will appear here.</p></div>}
-            </div>
+            </div>}
             <button className="pl-icon-button" type="button" aria-label={darkMode ? 'Switch to light theme' : 'Switch to dark theme'} onClick={() => setDarkMode((current) => !current)}>
               {darkMode ? <Sun size={17} /> : <Moon size={17} />}
             </button>
-            <Link className="pl-workspace-chip" to="/profile"><span className="pl-workspace-avatar">P</span><span>My workspace</span></Link>
-            <Link className="internal-primary-button pl-call-now" to="/customers"><span aria-hidden="true">+</span> Call now</Link>
+            <Link className="pl-workspace-chip" to={developerOnly ? '/api' : '/profile'}>
+              <span className="pl-workspace-avatar">P</span>
+              <span>{developerOnly ? 'Developer workspace' : 'My workspace'}</span>
+            </Link>
+            {!developerOnly && <Link className="internal-primary-button pl-call-now" to="/customers"><span aria-hidden="true">+</span> Call now</Link>}
           </div>
         </div>
         <div className="pl-breadcrumb-mobile" aria-label="Breadcrumb"><span>Workspace</span><span aria-hidden="true">/</span>{title}</div>

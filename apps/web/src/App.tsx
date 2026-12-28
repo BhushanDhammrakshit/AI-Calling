@@ -1,4 +1,5 @@
 import { Navigate, Route, Routes } from 'react-router-dom';
+import { ReactNode } from 'react';
 import DashboardPage from './pages/DashboardPage';
 import AuthPage from './pages/AuthPage';
 import RegisterPage from './pages/RegisterPage';
@@ -17,69 +18,85 @@ import AgentPage from './pages/AgentPage';
 import CompliancePage from './pages/CompliancePage';
 import ReportsPage from './pages/ReportsPage';
 import AudioTestPage from './pages/AudioTestPage';
+import DeveloperApiPage from './pages/DeveloperApiPage';
+import { getAccountType } from './lib/session';
+
+function protectedBusinessPage(page: ReactNode) {
+  if (!localStorage.getItem('accessToken')) return <Navigate to="/login" replace />;
+  if (getAccountType() === 'DEVELOPER_API') return <Navigate to="/api" replace />;
+  return page;
+}
+
+function protectedPage(page: ReactNode) {
+  return localStorage.getItem('accessToken') ? page : <Navigate to="/login?next=%2Fapi" replace />;
+}
 
 export default function App() {
   return (
     <Routes>
-      <Route path="/" element={<LandingPage />} />
+      <Route path="/" element={getAccountType() === 'DEVELOPER_API' ? <Navigate to="/api" replace /> : <LandingPage />} />
       <Route path="/login" element={<AuthPage />} />
       <Route path="/register" element={<RegisterPage />} />
       <Route path="/accept-invite" element={<AcceptInvitePage />} />
       <Route
         path="/customers"
-        element={localStorage.getItem('accessToken') ? <CustomersPage /> : <Navigate to="/login" replace />}
+        element={protectedBusinessPage(<CustomersPage />)}
       />
       <Route
         path="/campaigns"
-        element={localStorage.getItem('accessToken') ? <CampaignsPage /> : <Navigate to="/login" replace />}
+        element={protectedBusinessPage(<CampaignsPage />)}
       />
       <Route
         path="/campaigns/:campaignId"
-        element={localStorage.getItem('accessToken') ? <CampaignDetailPage /> : <Navigate to="/login" replace />}
+        element={protectedBusinessPage(<CampaignDetailPage />)}
       />
       <Route
         path="/calls"
-        element={localStorage.getItem('accessToken') ? <CallsPage /> : <Navigate to="/login" replace />}
+        element={protectedBusinessPage(<CallsPage />)}
       />
       <Route
         path="/calls/:callId"
-        element={localStorage.getItem('accessToken') ? <CallDetailPage /> : <Navigate to="/login" replace />}
+        element={protectedBusinessPage(<CallDetailPage />)}
       />
       <Route
         path="/operations"
-        element={localStorage.getItem('accessToken') ? <OperationsPage /> : <Navigate to="/login" replace />}
+        element={protectedBusinessPage(<OperationsPage />)}
       />
       <Route
         path="/ai-test"
-        element={localStorage.getItem('accessToken') ? <AiTestPage /> : <Navigate to="/login" replace />}
+        element={protectedBusinessPage(<AiTestPage />)}
       />
       <Route
         path="/audio-test"
-        element={localStorage.getItem('accessToken') ? <AudioTestPage /> : <Navigate to="/login" replace />}
+        element={protectedBusinessPage(<AudioTestPage />)}
+      />
+      <Route
+        path="/api"
+        element={protectedPage(<DeveloperApiPage />)}
       />
       <Route
         path="/team"
-        element={localStorage.getItem('accessToken') ? <TeamPage /> : <Navigate to="/login" replace />}
+        element={protectedBusinessPage(<TeamPage />)}
       />
       <Route
         path="/agent"
-        element={localStorage.getItem('accessToken') ? <AgentPage /> : <Navigate to="/login" replace />}
+        element={protectedBusinessPage(<AgentPage />)}
       />
       <Route
         path="/compliance"
-        element={localStorage.getItem('accessToken') ? <CompliancePage /> : <Navigate to="/login" replace />}
+        element={protectedBusinessPage(<CompliancePage />)}
       />
       <Route
         path="/reports"
-        element={localStorage.getItem('accessToken') ? <ReportsPage /> : <Navigate to="/login" replace />}
+        element={protectedBusinessPage(<ReportsPage />)}
       />
       <Route
         path="/profile"
-        element={localStorage.getItem('accessToken') ? <ProfilePage /> : <Navigate to="/login" replace />}
+        element={protectedBusinessPage(<ProfilePage />)}
       />
       <Route
         path="/dashboard"
-        element={localStorage.getItem('accessToken') ? <DashboardPage /> : <Navigate to="/login" replace />}
+        element={protectedBusinessPage(<DashboardPage />)}
       />
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
