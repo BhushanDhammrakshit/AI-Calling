@@ -5,14 +5,16 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { createHash, randomBytes, timingSafeEqual } from 'crypto';
-import { mkdir, readFile, rm, writeFile } from 'fs/promises';
-import { basename, resolve } from 'path';
+import { readFile } from 'fs/promises';
+import { basename } from 'path';
 import { AudioTestBatchesService } from './audio-test-batches.service';
 import { verifyAudioAssetSignature } from './audio-signature';
 import { PrismaService } from '../prisma/prisma.service';
 import { CallStatus } from '../prisma-enums';
+import { R2StorageService } from './r2-storage.service';
 
 const MAX_AUDIO_BYTES = 25 * 1024 * 1024;
+const R2_STORAGE_PREFIX = 'r2:';
 const UNSUCCESSFUL_STATUSES: CallStatus[] = [
   CallStatus.FAILED,
   CallStatus.BUSY,
@@ -37,6 +39,7 @@ export class ApiPlatformService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly batches: AudioTestBatchesService,
+    private readonly storage: R2StorageService,
   ) {}
 
   async createKey(tenantId: string, name: string) {
@@ -106,30 +109,37 @@ export class ApiPlatformService {
   async uploadAudio(tenantId: string, file: UploadedAudio) {
     const extension = this.validateAudio(file);
     const id = randomBytes(18).toString('hex');
-    const directory = this.audioDirectory();
-    const storagePath = resolve(directory, `${id}.${extension}`);
+    const objectKey = `audio/${tenantId}/${id}.${extension}`;
+    const storagePath = `${R2_STORAGE_PREFIX}${objectKey}`;
+    const mimeType = extension === 'mp3' ? 'audio/mpeg' : 'audio/wav';
     const fileName = basename(file.originalname)
       .replace(/[^A-Za-z0-9._-]/g, '_')
       .slice(-120) || `recording.${extension}`;
 
-    await mkdir(directory, { recursive: true });
-    await writeFile(storagePath, file.buffer, { flag: 'wx' });
+    await this.storage.putObject(objectKey, file.buffer, mimeType);
     try {
       const asset = await this.prisma.apiAudioAsset.create({
         data: {
           id,
           tenantId,
           fileName,
-          mimeType: extension === 'mp3' ? 'audio/mpeg' : 'audio/wav',
+          mimeType,
           sizeBytes: file.size,
           storagePath,
         },
         select: { id: true, fileName: true, mimeType: true, sizeBytes: true, createdAt: true },
       });
       return asset;
-    } catch (error) {
-      await rm(storagePath, { force: true });
-      throw error;
+    } catch (metadataError) {
+      try {
+        await this.storage.deleteObject(objectKey);
+      } catch (cleanupError) {
+        throw new AggregateError(
+          [metadataError, cleanupError],
+          'Audio metadata creation failed and the uploaded R2 object could not be removed',
+        );
+      }
+      throw metadataError;
     }
   }
 
@@ -150,7 +160,9 @@ export class ApiPlatformService {
       select: { storagePath: true, mimeType: true },
     });
     if (!asset) throw new NotFoundException('Audio file not found');
-    const buffer = await readFile(asset.storagePath);
+    const buffer = asset.storagePath.startsWith(R2_STORAGE_PREFIX)
+      ? await this.storage.getObject(asset.storagePath.slice(R2_STORAGE_PREFIX.length))
+      : await readFile(asset.storagePath);
     return { buffer, mimeType: asset.mimeType };
   }
 
@@ -275,15 +287,6 @@ export class ApiPlatformService {
     if (isMp3) return 'mp3';
     if (isWav) return 'wav';
     throw new BadRequestException('Audio content must be a valid MP3 or WAV file');
-  }
-
-  private audioDirectory(): string {
-    const configuredDirectory = process.env.AUDIO_UPLOAD_DIR;
-    if (configuredDirectory) return resolve(configuredDirectory);
-    const apiDirectory = basename(process.cwd()).toLowerCase() === 'api'
-      ? process.cwd()
-      : resolve(process.cwd(), 'apps', 'api');
-    return resolve(apiDirectory, 'public', 'uploads', 'audio');
   }
 
   private hash(value: string): string {

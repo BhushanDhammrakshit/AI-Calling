@@ -66,7 +66,7 @@ For a Vercel API deployment, apply pending database migrations before using audi
 
 Campaigns can be started manually 24 hours a day. Call recording is disabled; audio is streamed for live conversation and the conversation transcript and AI summary are persisted. The app enforces its own recorded-consent and opt-out flags, but does not check telecom DND registries or verify provider/regulatory registrations. Confirm the applicable consent, DND, telecom, and privacy requirements before making real calls.
 
-The Developer API supports prerecorded audio playback and reports provider call status/duration; it does not record or transcribe the recipient. Docker Compose stores uploaded recordings in the persistent `api-audio-data` volume. For production, configure `AUDIO_UPLOAD_DIR` to durable storage accessible to the API instance and Plivo through signed public HTTPS URLs. Do not use an ephemeral serverless filesystem for uploaded recordings.
+The Developer API supports prerecorded audio playback and reports provider call status/duration; it does not record or transcribe the recipient. New audio uploads are stored in a private Cloudflare R2 bucket; the database stores object keys and metadata. Configure the `R2_*` variables in `.env` using S3 credentials scoped to the bucket. Audio is served through the API using short-lived signed URLs; keep the bucket private. Existing assets with local filesystem paths continue to use their original local files.
 
 ### Render AgentStream
 
@@ -90,7 +90,9 @@ The default worker entry point starts the call worker and AgentStream in the sam
 | `PORT` | API port |
 | `VITE_API_URL` | Browser-visible API base URL |
 | `API_PUBLIC_URL` | Public HTTPS API URL used for Plivo callbacks |
-| `AUDIO_UPLOAD_DIR` | Optional durable directory for customer-uploaded API audio |
+| `R2_ACCOUNT_ID`, `R2_BUCKET_NAME` | Cloudflare account and private R2 bucket for uploaded audio |
+| `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | R2 S3 API credentials with access limited to the audio bucket |
+| `R2_ENDPOINT` | Optional R2 S3 endpoint override |
 | `WEB_PUBLIC_URL` | Frontend URL used to construct team invitations |
 | `PLIVO_AUTH_ID`, `PLIVO_AUTH_TOKEN` | Plivo account credentials |
 | `PLIVO_CALLER_ID` | Plivo voice-enabled caller ID |

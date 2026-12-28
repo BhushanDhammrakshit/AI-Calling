@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@ai-calling/payment-workflow": "0.1.0",
+    "@aws-sdk/client-s3": "^3.1197.0",
     "@nestjs/common": "^11.1.6",
     "@nestjs/core": "^11.1.6",
     "@nestjs/jwt": "^11.0.0",
