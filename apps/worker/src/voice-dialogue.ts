@@ -3,6 +3,20 @@ export const TRANSCRIPT_DEBOUNCE_MS = 800;
 export const GREETING_RESPONSE_PAUSE_MS = 1500;
 export const BARGE_IN_THRESHOLD_MS = 300;
 
+export class SilenceRetryTracker {
+  private reminderSent = false;
+
+  onSilence(): 'remind' | 'end' {
+    if (this.reminderSent) return 'end';
+    this.reminderSent = true;
+    return 'remind';
+  }
+
+  onSpeech(): void {
+    this.reminderSent = false;
+  }
+}
+
 export function mergeTranscriptFragments(
   current: string,
   fragment: string,

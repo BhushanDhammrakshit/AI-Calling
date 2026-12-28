@@ -96,7 +96,7 @@ The default worker entry point starts the call worker and AgentStream in the sam
 | `SARVAM_STT_DUMP_AUDIO` | Set to `true` to save decoded 16 kHz PCM as per-call WAV files |
 | `SARVAM_STT_AUDIO_DUMP_DIR` | Optional directory for STT WAV debug files |
 | `SARVAM_CHAT_MAX_TOKENS` | Sarvam chat output-token limit; defaults to `1200` |
-| `CALL_SILENCE_TIMEOUT_MS` | Customer silence timeout in milliseconds (bounded to 5–10 seconds; defaults to 8 seconds) |
+| `CALL_SILENCE_TIMEOUT_MS` | Customer silence timeout in milliseconds (bounded to 5–10 seconds; defaults to 8 seconds). The assistant asks once for a response, then ends the call as `NO_RESPONSE` if silence continues. |
 
 Never commit `.env` or real credentials. Production deployments should use Azure Key Vault.
 

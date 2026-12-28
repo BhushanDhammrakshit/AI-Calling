@@ -26,6 +26,7 @@ import {
   MAX_UNPRODUCTIVE_TURNS,
   mergeTranscriptFragments,
   PlaybackCheckpointTracker,
+  SilenceRetryTracker,
   TranscriptTurnBuffer,
   TRANSCRIPT_DEBOUNCE_MS,
 } from '../../worker/src/voice-dialogue';
@@ -387,6 +388,16 @@ describe('Payment promise parsing and turn limits', () => {
     turns = advanceUnproductiveTurns(turns, false);
     expect(advanceUnproductiveTurns(turns, false)).toBe(MAX_UNPRODUCTIVE_TURNS);
     expect(advanceUnproductiveTurns(turns, true)).toBe(0);
+  });
+
+  it('reminds once after silence, ends after the next silence, and resets after speech', () => {
+    const tracker = new SilenceRetryTracker();
+
+    expect(tracker.onSilence()).toBe('remind');
+    expect(tracker.onSilence()).toBe('end');
+
+    tracker.onSpeech();
+    expect(tracker.onSilence()).toBe('remind');
   });
 });
 

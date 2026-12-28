@@ -34,6 +34,7 @@ import {
   MAX_UNPRODUCTIVE_TURNS,
   mergeTranscriptFragments,
   PlaybackCheckpointTracker,
+  SilenceRetryTracker,
   TranscriptTurnBuffer,
 } from './voice-dialogue';
 
@@ -1552,6 +1553,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
       let speechActivityGeneration = 0;
       let lastProcessedTranscript = '';
       let lastProcessedTranscriptAt = 0;
+      const silenceRetryTracker = new SilenceRetryTracker();
       const defaultSilenceTimeoutMs = 8000;
       const configuredSilenceTimeout = Number(process.env.CALL_SILENCE_TIMEOUT_MS ?? defaultSilenceTimeoutMs);
       const silenceTimeoutMs = Number.isFinite(configuredSilenceTimeout) && configuredSilenceTimeout >= 5000
@@ -1896,6 +1898,29 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
               dialogueStage: expectedStage,
             });
             armSilenceTimer(activityGeneration, expectedStage, timeoutMs);
+            return;
+          }
+
+          if (silenceRetryTracker.onSilence() === 'remind') {
+            const response: StructuredAiResponse = {
+              speech_text: unclearSpeech(context.language),
+              intent: 'UNCLEAR_RESPONSE',
+              payment_date: null,
+              payment_reason: paymentReason,
+              call_status: 'CONVERSATION_COMPLETED',
+              next_action: 'wait',
+              requires_followup: false,
+            };
+            void persistWorkflow(currentStage, response, false)
+              .then(() => reply(response, ruleAudit('NO_RESPONSE_REMINDER', null)))
+              .catch((error: unknown) => {
+                console.error(JSON.stringify({
+                  event: 'no_response_reminder_failed',
+                  callId,
+                  message: error instanceof Error ? error.message : 'unknown error',
+                }));
+                plivo.close(1011, 'No-response reminder failed');
+              });
             return;
           }
 
@@ -2255,6 +2280,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         ) {
           return;
         }
+        silenceRetryTracker.onSpeech();
         speechActivityGeneration += 1;
         silenceTimerGeneration += 1;
         clearSilenceTimer();
