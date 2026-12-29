@@ -3,6 +3,7 @@ import { Link, useLocation } from 'react-router-dom';
 import { apiRequest } from '../lib/api';
 import AuthLayout from '../components/AuthLayout';
 import { getAccountType } from '../lib/session';
+import { getCurrentRole } from '../lib/user-role';
 
 interface LoginResponse {
   accessToken: string;
@@ -30,7 +31,9 @@ export default function AuthPage() {
       const requestedPath = new URLSearchParams(location.search).get('next');
       const destination = requestedPath?.startsWith('/') && !requestedPath.startsWith('//')
         ? requestedPath
-        : getAccountType(result.accessToken) === 'DEVELOPER_API' ? '/api' : '/dashboard';
+        : getCurrentRole(result.accessToken) === 'super admin'
+          ? '/admin'
+          : getAccountType(result.accessToken) === 'DEVELOPER_API' ? '/api' : '/dashboard';
       window.location.assign(destination);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Login failed');

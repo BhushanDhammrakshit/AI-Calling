@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import BrandLogo from './BrandLogo';
 import { isDeveloperApiAccount } from '../lib/session';
+import { isSuperAdmin } from '../lib/user-role';
 
 export type AppPage =
   | 'dashboard'
@@ -35,7 +36,8 @@ export type AppPage =
   | 'compliance'
   | 'reports'
   | 'audio-test'
-  | 'developer-api';
+  | 'developer-api'
+  | 'admin';
 
 interface AppSidebarProps {
   active: AppPage;
@@ -79,10 +81,23 @@ const developerNavigation = [
   },
 ];
 
+const adminNavigation = [
+  {
+    label: 'Platform',
+    items: [
+      { page: 'admin' as const, label: 'Admin dashboard', to: '/admin', icon: BriefcaseBusiness },
+    ],
+  },
+];
+
 export default function AppSidebar({ active }: AppSidebarProps) {
   const navigate = useNavigate();
   const developerOnly = isDeveloperApiAccount();
-  const sidebarNavigation = developerOnly ? developerNavigation : navigation;
+  const sidebarNavigation = developerOnly
+    ? developerNavigation
+    : isSuperAdmin()
+      ? [...navigation, ...adminNavigation]
+      : navigation;
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('sidebarCollapsed') === 'true');
 
   function toggleCollapsed() {

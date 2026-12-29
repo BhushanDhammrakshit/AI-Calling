@@ -16,11 +16,12 @@ Production-oriented monorepo for a multi-tenant AI voice calling platform.
 
 ## Run locally with Docker
 
-1. Copy `.env.example` to `.env` and replace the JWT secrets with unique random values.
+1. Copy `.env.example` to `.env` and replace the JWT secrets with unique random values. To provision a platform administrator, also set `SUPER_ADMIN_EMAIL` and a unique `SUPER_ADMIN_PASSWORD` (at least 16 characters); never commit these values.
 2. Start the app: `docker compose up --build`
 3. Open `http://localhost:5173/register` and create the first Business Owner account.
 
 The API container applies pending migrations and seeds the built-in roles at startup. PostgreSQL data is kept in the `postgres-data` volume.
+When both Super Admin environment values are configured, startup seeding creates or updates that account in the `platform-admin` workspace. Sign in with that email and password to open `/admin`. Password changes configured through the environment revoke that account's existing refresh tokens. If the configured email already belongs to a different tenant, startup fails instead of promoting that account.
 
 ## Run services separately
 
@@ -86,6 +87,8 @@ The default worker entry point starts the call worker and AgentStream in the sam
 | `JWT_REFRESH_SECRET` | Refresh-token signing secret, at least 32 characters |
 | `JWT_ACCESS_TTL` | Access-token lifetime, for example `15m` |
 | `JWT_REFRESH_TTL` | Reserved refresh-token lifetime configuration |
+| `SUPER_ADMIN_EMAIL`, `SUPER_ADMIN_PASSWORD` | Optional platform administrator credentials; both are required to provision the Super Admin account during seeding |
+| `SUPER_ADMIN_NAME` | Optional display name for the bootstrapped platform administrator |
 | `CORS_ORIGIN` | Comma-separated frontend origins; `http://localhost:5173` is always allowed |
 | `PORT` | API port |
 | `VITE_API_URL` | Browser-visible API base URL |

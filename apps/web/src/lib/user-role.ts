@@ -1,5 +1,4 @@
-export function getCurrentRole(): string | null {
-  const token = localStorage.getItem('accessToken');
+export function getCurrentRole(token = localStorage.getItem('accessToken')): string | null {
   const encodedPayload = token?.split('.')[1];
   if (!encodedPayload) return null;
 
@@ -19,4 +18,8 @@ export function isViewer(): boolean {
 export function canViewAIDebug(): boolean {
   const role = getCurrentRole();
   return role === 'business owner' || role === 'business manager' || role === 'owner' || role === 'admin';
+}
+
+export function isSuperAdmin(): boolean {
+  return getCurrentRole() === 'super admin';
 }

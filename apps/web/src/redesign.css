@@ -1861,6 +1861,25 @@
   overflow: hidden;
 }
 
+.pl-admin-kpis {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.pl-admin-card + .pl-admin-card {
+  margin-top: 13px;
+}
+
+.pl-admin-card td strong,
+.pl-admin-card td small {
+  display: block;
+}
+
+.pl-admin-card td small {
+  margin-top: 3px;
+  color: var(--internal-muted);
+  font-size: 9px;
+}
+
 .pl-team-list {
   display: grid;
   padding: 0 15px;

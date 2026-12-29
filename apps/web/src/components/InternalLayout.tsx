@@ -4,6 +4,7 @@ import { Command, Moon, Search, Sun, X } from 'lucide-react';
 import AppSidebar, { AppPage } from './AppSidebar';
 import { PageHeader } from './InternalUi';
 import { isDeveloperApiAccount } from '../lib/session';
+import { isSuperAdmin } from '../lib/user-role';
 
 interface InternalLayoutProps {
   active: AppPage;
@@ -29,6 +30,7 @@ const pages = [
   { title: 'Business profile', to: '/profile' },
   { title: 'Test AI', to: '/ai-test' },
   { title: 'Developer API', to: '/api' },
+  { title: 'Admin dashboard', to: '/admin' },
 ];
 
 export default function InternalLayout({
@@ -43,6 +45,7 @@ export default function InternalLayout({
 }: InternalLayoutProps) {
   const location = useLocation();
   const developerOnly = isDeveloperApiAccount();
+  const superAdmin = isSuperAdmin();
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [darkMode, setDarkMode] = useState(() => localStorage.getItem('promiseLineTheme') === 'dark');
@@ -50,8 +53,9 @@ export default function InternalLayout({
   const filteredPages = useMemo(
     () => pages
       .filter((page) => !developerOnly || page.to === '/api')
+      .filter((page) => page.to !== '/admin' || superAdmin)
       .filter((page) => page.title.toLowerCase().includes(searchTerm.toLowerCase())),
-    [developerOnly, searchTerm],
+    [developerOnly, searchTerm, superAdmin],
   );
 
   useEffect(() => {

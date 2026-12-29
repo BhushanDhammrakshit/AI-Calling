@@ -15,6 +15,7 @@ import { TeamModule } from './team/team.module';
 import { AiTestModule } from './ai-test/ai-test.module';
 import { ProfileModule } from './profile/profile.module';
 import { AccountScopeGuard } from './auth/account-scope.guard';
+import { AdminModule } from './admin/admin.module';
 
 @Module({
   imports: [
@@ -31,6 +32,7 @@ import { AccountScopeGuard } from './auth/account-scope.guard';
     TeamModule,
     AiTestModule,
     ProfileModule,
+    AdminModule,
   ],
   providers: [
     { provide: APP_GUARD, useClass: ThrottlerGuard },

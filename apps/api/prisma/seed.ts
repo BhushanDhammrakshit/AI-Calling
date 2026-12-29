@@ -1,4 +1,15 @@
 import { PrismaClient } from '@prisma/client';
+import { config as loadEnv } from 'dotenv';
+import { existsSync } from 'fs';
+import { resolve } from 'path';
+import { bootstrapSuperAdmin } from '../src/auth/super-admin-bootstrap';
+
+const envPath = [
+  resolve(process.cwd(), '.env'),
+  resolve(process.cwd(), '..', '..', '.env'),
+].find(existsSync);
+
+if (envPath) loadEnv({ path: envPath });
 
 const prisma = new PrismaClient();
 
@@ -29,6 +40,25 @@ async function main(): Promise<void> {
       });
     }
   }
+
+  const email = process.env.SUPER_ADMIN_EMAIL?.trim().toLowerCase();
+  const password = process.env.SUPER_ADMIN_PASSWORD;
+  if (!email && !password) return;
+  if (!email || !password) {
+    throw new Error('SUPER_ADMIN_EMAIL and SUPER_ADMIN_PASSWORD must both be configured');
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new Error('SUPER_ADMIN_EMAIL must be a valid email address');
+  }
+  if (password.length < 16) {
+    throw new Error('SUPER_ADMIN_PASSWORD must be at least 16 characters');
+  }
+
+  await bootstrapSuperAdmin(prisma, {
+    email,
+    password,
+    name: process.env.SUPER_ADMIN_NAME?.trim() || 'Platform Administrator',
+  });
 }
 
 main()

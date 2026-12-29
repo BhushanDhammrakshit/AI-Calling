@@ -20,6 +20,8 @@ import ReportsPage from './pages/ReportsPage';
 import AudioTestPage from './pages/AudioTestPage';
 import DeveloperApiPage from './pages/DeveloperApiPage';
 import { getAccountType } from './lib/session';
+import { isSuperAdmin } from './lib/user-role';
+import AdminPage from './pages/AdminPage';
 
 function protectedBusinessPage(page: ReactNode) {
   if (!localStorage.getItem('accessToken')) return <Navigate to="/login" replace />;
@@ -29,6 +31,12 @@ function protectedBusinessPage(page: ReactNode) {
 
 function protectedPage(page: ReactNode) {
   return localStorage.getItem('accessToken') ? page : <Navigate to="/login?next=%2Fapi" replace />;
+}
+
+function protectedAdminPage(page: ReactNode) {
+  if (!localStorage.getItem('accessToken')) return <Navigate to="/login?next=%2Fadmin" replace />;
+  if (getAccountType() === 'DEVELOPER_API') return <Navigate to="/api" replace />;
+  return isSuperAdmin() ? page : <Navigate to="/dashboard" replace />;
 }
 
 export default function App() {
@@ -97,6 +105,10 @@ export default function App() {
       <Route
         path="/dashboard"
         element={protectedBusinessPage(<DashboardPage />)}
+      />
+      <Route
+        path="/admin"
+        element={protectedAdminPage(<AdminPage />)}
       />
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
