@@ -43,6 +43,23 @@ describe('payment reminder conversation workflow', () => {
       customerData: {
         contractNumber: 'CTR-001',
         purchaseDescription: 'Ayurvedic medicine package',
+        previousOutcome: {
+          type: 'CALLBACK_REQUESTED',
+          outcome: 'callback requested',
+          summary: 'Customer asked for a callback.',
+        },
+        previousPaymentCommitment: {
+          amount: '5000',
+          promisedAt: '2026-12-20',
+          status: 'PENDING',
+        },
+        followUp: {
+          reason: 'Customer requested a callback.',
+          dueAt: '2026-12-18',
+          status: 'PENDING',
+        },
+        customerRequestedCallback: true,
+        paymentClaimedPaid: false,
       },
       knowledgeBase: '',
       language: 'Marathi',
@@ -57,6 +74,12 @@ describe('payment reminder conversation workflow', () => {
     expect(prompt).toContain('contract_number: "CTR-001"');
     expect(prompt).toContain('purchase_description: "Ayurvedic medicine package"');
     expect(prompt).toContain('days_overdue: 4');
+    expect(prompt).toContain('previous_outcome:');
+    expect(prompt).toContain('CALLBACK_REQUESTED');
+    expect(prompt).toContain('previous_payment_commitment:');
+    expect(prompt).toContain('follow_up:');
+    expect(prompt).toContain('customer_requested_callback: true');
+    expect(prompt).toContain('payment_claimed_paid: false');
     expect(prompt).toContain('latest_allowed_payment_date: "2027-01-11"');
     expect(prompt).toContain('current_stage: "PAYMENT_REMINDER"');
     expect(prompt).toContain('previous_intent: "ACKNOWLEDGEMENT"');

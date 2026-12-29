@@ -31,6 +31,23 @@ export interface CallJobData {
   customerNotes: string | null;
   paymentStatus: string;
   preferredLanguage: string | null;
+  previousOutcome?: {
+    type: string;
+    outcome: string | null;
+    summary: string | null;
+  } | null;
+  previousPaymentCommitment?: {
+    amount: string;
+    promisedAt: string;
+    status: string;
+  } | null;
+  followUp?: {
+    reason: string | null;
+    dueAt: string;
+    status: string;
+  } | null;
+  customerRequestedCallback?: boolean;
+  paymentClaimedPaid?: boolean;
 }
 
 export interface AgentCallContext extends CallJobData {
@@ -164,6 +181,52 @@ async function placeCall(
     return;
   }
 
+  const [previousCall, previousPaymentCommitment, pendingFollowUp] = await Promise.all([
+    prisma.call.findFirst({
+      where: {
+        tenantId: data.tenantId,
+        customerId: call.customerId,
+        id: { not: call.id },
+        outcomeType: { not: null },
+      },
+      orderBy: [{ outcomeAt: 'desc' }, { createdAt: 'desc' }],
+      select: {
+        outcomeType: true,
+        outcome: true,
+        summary: true,
+        paymentClaimedPaid: true,
+      },
+    }),
+    prisma.paymentCommitment.findFirst({
+      where: {
+        tenantId: data.tenantId,
+        customerId: call.customerId,
+      },
+      orderBy: [{ promisedAt: 'desc' }, { createdAt: 'desc' }],
+      select: {
+        amount: true,
+        promisedAt: true,
+        status: true,
+      },
+    }),
+    prisma.followUp.findFirst({
+      where: {
+        tenantId: data.tenantId,
+        customerId: call.customerId,
+        status: 'PENDING',
+      },
+      orderBy: [{ dueAt: 'asc' }, { createdAt: 'desc' }],
+      select: {
+        dueAt: true,
+        note: true,
+        status: true,
+        call: {
+          select: { followUpReason: true },
+        },
+      },
+    }),
+  ]);
+
   const context: AgentCallContext = {
     ...data,
     tenantSttLanguageCode: call.tenant.sttLanguageCode,
@@ -178,6 +241,29 @@ async function placeCall(
     customerNotes: call.customer.customerNotes,
     paymentStatus: call.customer.paymentStatus,
     preferredLanguage: call.customer.preferredLanguage,
+    previousOutcome: previousCall?.outcomeType
+      ? {
+          type: previousCall.outcomeType,
+          outcome: previousCall.outcome,
+          summary: previousCall.summary,
+        }
+      : null,
+    previousPaymentCommitment: previousPaymentCommitment
+      ? {
+          amount: previousPaymentCommitment.amount.toString(),
+          promisedAt: previousPaymentCommitment.promisedAt.toISOString(),
+          status: previousPaymentCommitment.status,
+        }
+      : null,
+    followUp: pendingFollowUp
+      ? {
+          reason: pendingFollowUp.call?.followUpReason ?? pendingFollowUp.note,
+          dueAt: pendingFollowUp.dueAt.toISOString(),
+          status: pendingFollowUp.status,
+        }
+      : null,
+    customerRequestedCallback: previousCall?.outcomeType === 'CALLBACK_REQUESTED',
+    paymentClaimedPaid: previousCall?.paymentClaimedPaid ?? false,
   };
   if (agentStreamInSameProcess) {
     prewarmCallStt(call.id, context);

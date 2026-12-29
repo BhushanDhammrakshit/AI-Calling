@@ -418,6 +418,11 @@ due_date: ${promptValue(context.dueDate ?? context.customerData.dueDate)}
 days_overdue: ${promptValue(context.daysOverdue)}
 payment_description: ${promptValue(context.paymentDescription)}
 business_contact: ${promptValue(context.businessContact)}
+previous_outcome: ${promptValue(context.customerData.previousOutcome)}
+previous_payment_commitment: ${promptValue(context.customerData.previousPaymentCommitment)}
+follow_up: ${promptValue(context.customerData.followUp)}
+customer_requested_callback: ${promptValue(context.customerData.customerRequestedCallback)}
+payment_claimed_paid: ${promptValue(context.customerData.paymentClaimedPaid)}
 today: ${promptValue(context.todayDate)} (${promptValue(context.todayWeekday)}), Asia/Kolkata
 latest_allowed_payment_date: ${promptValue(context.latestAllowedDate)}
 current_stage: ${promptValue(context.flowStage)}

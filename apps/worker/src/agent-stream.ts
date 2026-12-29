@@ -987,6 +987,7 @@ async function sendPreparedSpeech(
 
 function customerData(context: AgentCallContext): Record<string, unknown> {
   return {
+    businessName: context.businessName,
     name: context.customerName,
     mobileNumber: context.mobileNumber,
     preferredLanguage: context.preferredLanguage ?? context.language,
@@ -996,6 +997,11 @@ function customerData(context: AgentCallContext): Record<string, unknown> {
     dueDate: context.dueDate,
     paymentStatus: context.paymentStatus,
     notes: context.customerNotes,
+    previousOutcome: context.previousOutcome,
+    previousPaymentCommitment: context.previousPaymentCommitment,
+    followUp: context.followUp,
+    customerRequestedCallback: context.customerRequestedCallback ?? false,
+    paymentClaimedPaid: context.paymentClaimedPaid ?? false,
   };
 }
 
