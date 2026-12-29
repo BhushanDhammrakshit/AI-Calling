@@ -42,6 +42,18 @@ export class AdminService {
         _sum: { durationSeconds: true },
       }),
     ]);
+    const audioTestCallsByBatch = await this.prisma.audioTestCall.groupBy({
+      by: ['batchId'],
+      _count: { _all: true },
+      _sum: { durationSeconds: true },
+      _max: { initiatedAt: true },
+    });
+    const audioTestBatches = audioTestCallsByBatch.length > 0
+      ? await this.prisma.audioTestBatch.findMany({
+        where: { id: { in: audioTestCallsByBatch.map((usage) => usage.batchId) } },
+        select: { id: true, createdByUserId: true },
+      })
+      : [];
 
     const callUsage = new Map(calls.map((usage) => [
       usage.tenantId,
@@ -51,6 +63,20 @@ export class AdminService {
       usage.tenantId,
       { count: usage._count._all, seconds: usage._sum.durationSeconds ?? 0 },
     ]));
+    const batchOwners = new Map(audioTestBatches.map((batch) => [batch.id, batch.createdByUserId]));
+    const userAudioTestUsage = new Map<string, { count: number; seconds: number; lastCallAt: Date | null }>();
+    for (const usage of audioTestCallsByBatch) {
+      const userId = batchOwners.get(usage.batchId);
+      if (!userId) continue;
+      const userUsage = userAudioTestUsage.get(userId) ?? { count: 0, seconds: 0, lastCallAt: null };
+      userUsage.count += usage._count._all;
+      userUsage.seconds += usage._sum.durationSeconds ?? 0;
+      const latestCallAt = usage._max.initiatedAt;
+      if (latestCallAt && (!userUsage.lastCallAt || latestCallAt > userUsage.lastCallAt)) {
+        userUsage.lastCallAt = latestCallAt;
+      }
+      userAudioTestUsage.set(userId, userUsage);
+    }
     const userCounts = new Map<string, { total: number; active: number }>();
     for (const user of users) {
       const count = userCounts.get(user.tenant.id) ?? { total: 0, active: 0 };
@@ -85,7 +111,15 @@ export class AdminService {
         audioTestDurationSeconds: audioTestCalls.reduce((total, usage) => total + (usage._sum.durationSeconds ?? 0), 0),
       },
       tenants: tenantUsage,
-      users,
+      users: users.map((user) => {
+        const usage = userAudioTestUsage.get(user.id);
+        return {
+          ...user,
+          audioTestCallCount: usage?.count ?? 0,
+          audioTestDurationSeconds: usage?.seconds ?? 0,
+          lastAudioTestCallAt: usage?.lastCallAt ?? null,
+        };
+      }),
     };
   }
 }

@@ -37,6 +37,9 @@ interface AdminOverview {
     createdAt: string;
     role: { name: string };
     tenant: { id: string; name: string };
+    audioTestCallCount: number;
+    audioTestDurationSeconds: number;
+    lastAudioTestCallAt: string | null;
   }>;
 }
 
@@ -55,7 +58,7 @@ export default function AdminPage() {
     <InternalLayout active="admin" eyebrow="Platform" title="Admin dashboard" description="Review users and call activity across all accounts.">
       <div className="pl-api-callout">
         <Building2 size={17} />
-        <p><strong>Usage is reported per tenant.</strong> Calls are not attributed to the individual user who initiated them in the current data model.</p>
+        <p><strong>Call attribution:</strong> Campaign calls are not linked to individual users. Audio test calls are attributed to the user who created the test batch.</p>
       </div>
       {overviewQuery.isLoading && <div className="pl-settings-loading"><Skeleton /><Skeleton /><Skeleton /></div>}
       {overviewQuery.error && <div className="pl-error-banner" role="alert"><span>{overviewQuery.error.message}</span><button type="button" onClick={() => void overviewQuery.refetch()}>Try again</button></div>}
@@ -91,17 +94,21 @@ export default function AdminPage() {
         </Card>
 
         <Card className="pl-team-card pl-admin-card">
-          <header className="pl-detail-card__header"><div><h2>User accounts</h2><p>{overview.users.length.toLocaleString('en-IN')} non-deleted accounts across all businesses</p></div></header>
+          <header className="pl-detail-card__header"><div><h2>User accounts</h2><p>{overview.users.length.toLocaleString('en-IN')} non-deleted accounts with per-person audio test usage</p></div></header>
           {overview.users.length === 0 ? <EmptyState title="No users found" description="Registered users will appear here." /> : (
             <div className="pl-report-campaign-table">
               <table>
-                <thead><tr><th>User</th><th>Business</th><th>Role</th><th>Status</th><th>Joined</th></tr></thead>
+                <thead><tr><th>User</th><th>Business</th><th>Role</th><th>Status</th><th>Business calls</th><th>Test calls</th><th>Test minutes</th><th>Last test call</th><th>Joined</th></tr></thead>
                 <tbody>{overview.users.map((user) => (
                   <tr key={user.id}>
                     <td><strong>{user.name}</strong><small>{user.email}</small></td>
                     <td>{user.tenant.name}</td>
                     <td>{user.role.name}</td>
                     <td><StatusBadge value={user.status} /></td>
+                    <td title="Campaign calls are not attributed to individual users">Not tracked</td>
+                    <td>{user.audioTestCallCount.toLocaleString('en-IN')}</td>
+                    <td>{formatMinutes(user.audioTestDurationSeconds)}</td>
+                    <td>{user.lastAudioTestCallAt ? <DateText value={user.lastAudioTestCallAt} /> : '—'}</td>
                     <td><DateText value={user.createdAt} dateOnly /></td>
                   </tr>
                 ))}</tbody>
