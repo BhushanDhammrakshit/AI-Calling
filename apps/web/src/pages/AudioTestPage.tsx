@@ -340,17 +340,12 @@ export default function AudioTestPage() {
             <div><dt>Duration</dt><dd>{formatTime(duration)}</dd></div>
             <div><dt>Source</dt><dd>Uploaded for local test</dd></div>
           </dl>
-          <div className="pl-audio-test__notice">
-            <strong>Live call playback</strong>
-            <p>Plivo calls the configured answer URL, receives <code>&lt;Play&gt;</code> XML, and fetches the recording from the API's public HTTPS URL.</p>
-            <p><code>API_PUBLIC_URL</code> must be publicly reachable and Plivo credentials must be configured on the API.</p>
-          </div>
           <div className="pl-audio-test__call">
             <h3>Sequential phone calls</h3>
             <label htmlFor="phone-numbers">Phone numbers, separated by commas</label>
             <textarea
               id="phone-numbers"
-              rows={4}
+              rows={8}
               value={phoneNumbers}
               onChange={(event) => setPhoneNumbers(event.target.value)}
               placeholder="9876543210, +919876543211"

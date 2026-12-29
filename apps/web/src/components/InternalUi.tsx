@@ -135,7 +135,7 @@ function Overlay({
   );
 }
 
-export function Dialog(props: { open: boolean; title: string; onClose: () => void; children: ReactNode }) {
+export function Dialog(props: { open: boolean; title: string; onClose: () => void; children: ReactNode; className?: string }) {
   return <Overlay {...props} />;
 }
 

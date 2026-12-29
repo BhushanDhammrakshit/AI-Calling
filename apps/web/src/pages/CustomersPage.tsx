@@ -567,7 +567,7 @@ export default function CustomersPage() {
         </div>
       )}
 
-      <Dialog open={formOpen} title={editingCustomerId ? 'Edit customer' : 'Add customer'} onClose={() => setFormOpen(false)}>
+      <Dialog className="pl-dialog--customer-form" open={formOpen} title={editingCustomerId ? 'Edit customer' : 'Add customer'} onClose={() => setFormOpen(false)}>
         <form className="pl-dialog-form" onSubmit={(event) => void submitCustomer(event)}>
           <CustomerFormFields form={form} update={updateForm} />
           {formError && <p role="alert" className="pl-form-error">{formError}</p>}

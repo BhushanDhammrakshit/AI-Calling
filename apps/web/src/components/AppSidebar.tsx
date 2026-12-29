@@ -134,7 +134,7 @@ export default function AppSidebar({ active }: AppSidebarProps) {
       <nav className="app-sidebar__nav" aria-label="Primary navigation">
         {sidebarNavigation.map((group) => (
           <div className="app-sidebar__group" key={group.label}>
-            {!collapsed && <p className="app-sidebar__group-label">{group.label}</p>}
+            <p className="app-sidebar__group-label">{group.label}</p>
             {group.items.map(({ page, label, to, icon: Icon }) => (
               <Link
                 key={page}
@@ -144,13 +144,13 @@ export default function AppSidebar({ active }: AppSidebarProps) {
                 title={collapsed ? label : undefined}
               >
                 <Icon size={17} strokeWidth={1.8} aria-hidden="true" />
-                {!collapsed && <span>{label}</span>}
+                <span>{label}</span>
               </Link>
             ))}
           </div>
         ))}
         {!developerOnly && <div className="app-sidebar__group">
-          {!collapsed && <p className="app-sidebar__group-label">Workspace</p>}
+          <p className="app-sidebar__group-label">Workspace</p>
           <Link
             className={`app-sidebar__link${active === 'ai-test' ? ' app-sidebar__link--active' : ''}`}
             to="/ai-test"
@@ -158,7 +158,7 @@ export default function AppSidebar({ active }: AppSidebarProps) {
             title={collapsed ? 'Test AI' : undefined}
           >
             <Settings2 size={17} strokeWidth={1.8} aria-hidden="true" />
-            {!collapsed && <span>Test AI</span>}
+            <span>Test AI</span>
           </Link>
           <Link
             className={`app-sidebar__link${active === 'audio-test' ? ' app-sidebar__link--active' : ''}`}
@@ -167,20 +167,18 @@ export default function AppSidebar({ active }: AppSidebarProps) {
             title={collapsed ? 'Test audio' : undefined}
           >
             <Phone size={17} strokeWidth={1.8} aria-hidden="true" />
-            {!collapsed && <span>Test audio</span>}
+            <span>Test audio</span>
           </Link>
-          {!collapsed && (
-            <div className="app-sidebar__plan">
-              <CircleDollarSign size={16} aria-hidden="true" />
-              <span>Payments workspace</span>
-              <WalletCards size={15} aria-hidden="true" />
-            </div>
-          )}
+          <div className="app-sidebar__plan">
+            <CircleDollarSign size={16} aria-hidden="true" />
+            <span>Payments workspace</span>
+            <WalletCards size={15} aria-hidden="true" />
+          </div>
         </div>}
       </nav>
       <button className="app-sidebar__logout" type="button" onClick={logout} title={collapsed ? 'Log out' : undefined}>
         <LogOut size={17} aria-hidden="true" />
-        {!collapsed && <span>Log out</span>}
+        <span>Log out</span>
       </button>
     </aside>
   );

@@ -693,10 +693,18 @@
   gap: 14px;
 }
 
+.pl-dialog--customer-form {
+  width: min(100%, 900px);
+}
+
 .pl-form-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 13px;
+}
+
+.pl-dialog--customer-form .pl-form-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
 .pl-form-grid label,
@@ -723,6 +731,10 @@
 
 .pl-form-grid__wide {
   grid-column: span 2;
+}
+
+.pl-dialog--customer-form .pl-form-grid__wide {
+  grid-column: 1 / -1;
 }
 
 .pl-dialog-form > footer,
@@ -2050,6 +2062,18 @@
   margin-bottom: 24px;
 }
 
+@media (min-width: 1200px) {
+  .pl-profile-form {
+    max-width: none;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+  }
+
+  .pl-profile-form > :nth-child(n + 3) {
+    grid-column: 1 / -1;
+  }
+}
+
 .pl-profile-fields {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
@@ -2445,6 +2469,14 @@
     grid-column: auto;
   }
 
+  .pl-dialog--customer-form .pl-form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .pl-dialog--customer-form .pl-form-grid__wide {
+    grid-column: auto;
+  }
+
   .pl-inbox-controls {
     align-items: flex-start;
     flex-direction: column;
@@ -2629,9 +2661,9 @@
 }
 .pl-audio-test {
   display: grid;
-  grid-template-columns: minmax(320px, 1fr) minmax(260px, 360px);
+  width: 100%;
+  grid-template-columns: minmax(0, 1.65fr) minmax(320px, 1fr);
   gap: 24px;
-  max-width: 980px;
 }
 
 .pl-audio-test__preview,
@@ -2726,11 +2758,15 @@
 
 .pl-audio-test__controls {
   display: grid;
-  grid-template-columns: 44px 58px 44px;
+  grid-template-columns: minmax(0, 1fr) 58px minmax(0, 1fr);
   justify-content: center;
   align-items: center;
   gap: 14px;
   margin-top: 18px;
+}
+
+.pl-audio-test__controls > button:first-child {
+  justify-self: end;
 }
 
 .pl-audio-test__controls button {
@@ -2757,18 +2793,32 @@
 .pl-audio-test__volume {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: flex-start;
+  min-width: 0;
   color: #64748b;
 }
 
 .pl-audio-test__volume input {
-  width: 70px;
+  width: min(70px, calc(100% - 23px));
+  min-width: 0;
   margin-left: 5px;
 }
 
 .pl-audio-test__details {
   padding: 22px;
   align-self: start;
+}
+
+@media (min-width: 1440px) {
+  .pl-audio-test__details dl {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0 16px;
+  }
+
+  .pl-audio-test__call {
+    margin-top: 14px;
+  }
 }
 
 .pl-audio-test__details h3 {
@@ -2787,6 +2837,12 @@
   border-bottom: 1px solid #eef2f7;
 }
 
+@media (min-width: 1440px) {
+  .pl-audio-test__details dl div {
+    border-bottom: 0;
+  }
+}
+
 .pl-audio-test__details dt {
   color: #94a3b8;
   font-size: 11px;
@@ -2799,24 +2855,6 @@
   overflow-wrap: anywhere;
   color: #334155;
   font-size: 13px;
-}
-
-.pl-audio-test__notice {
-  margin-top: 18px;
-  padding: 14px;
-  border-radius: 12px;
-  background: #eff6ff;
-  color: #475569;
-  font-size: 12px;
-  line-height: 1.55;
-}
-
-.pl-audio-test__notice strong {
-  color: #1e40af;
-}
-
-.pl-audio-test__notice p {
-  margin: 8px 0 0;
 }
 
 .pl-audio-test__call {
@@ -2848,6 +2886,7 @@
 
 .pl-audio-test__call textarea {
   width: 100%;
+  min-height: 180px;
   box-sizing: border-box;
   border: 1px solid #cbd5e1;
   border-radius: 8px;
