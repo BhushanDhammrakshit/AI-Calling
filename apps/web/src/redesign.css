@@ -1892,6 +1892,130 @@
   font-size: 9px;
 }
 
+.pl-admin-view-calls {
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.pl-dialog--admin-calls {
+  width: min(100%, 1120px);
+}
+
+.pl-admin-call-notice {
+  margin: 0 0 12px;
+  color: var(--internal-muted);
+  font-size: 10px;
+}
+
+.pl-admin-call-table-wrap {
+  max-height: min(60vh, 620px);
+  overflow: auto;
+  border: 1px solid var(--internal-border);
+  border-radius: 9px;
+}
+
+.pl-admin-call-table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: 10px;
+}
+
+.pl-admin-call-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--internal-content);
+  color: var(--internal-muted);
+  padding: 9px 10px;
+  font-size: 9px;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.pl-admin-call-table td {
+  border-top: 1px solid var(--internal-border);
+  padding: 9px 10px;
+  vertical-align: top;
+}
+
+.pl-admin-call-table td strong,
+.pl-admin-call-table td small {
+  display: block;
+}
+
+.pl-admin-call-table td small {
+  margin-top: 3px;
+  color: var(--internal-muted);
+  font-size: 9px;
+}
+
+.pl-admin-call-details {
+  min-width: 90px;
+}
+
+.pl-admin-call-details summary {
+  color: var(--internal-accent);
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.pl-admin-call-details[open] {
+  min-width: min(70vw, 680px);
+}
+
+.pl-admin-call-details dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin: 8px 0 0;
+  white-space: normal;
+}
+
+.pl-admin-call-details dl > div {
+  min-width: 0;
+  padding: 7px;
+  border: 1px solid var(--internal-border);
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+
+.pl-admin-call-details dt {
+  color: var(--internal-muted);
+  font-size: 9px;
+  font-weight: 600;
+}
+
+.pl-admin-call-details dd {
+  margin: 3px 0 0;
+  color: var(--internal-text);
+  font-size: 10px;
+}
+
+.pl-admin-call-details ul {
+  margin: 0;
+  padding-left: 16px;
+}
+
+.pl-admin-call-details li + li {
+  margin-top: 5px;
+}
+
+.pl-admin-call-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 12px;
+  color: var(--internal-muted);
+  font-size: 10px;
+}
+
+.pl-admin-call-pagination > div {
+  display: flex;
+  gap: 7px;
+}
+
 .pl-team-list {
   display: grid;
   padding: 0 15px;

@@ -1,9 +1,11 @@
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Building2, Phone, Users } from 'lucide-react';
+import { Building2, Eye, Phone, Users } from 'lucide-react';
 import InternalLayout from '../components/InternalLayout';
-import { Card, DateText, EmptyState, Skeleton, StatCard, StatusBadge } from '../components/InternalUi';
+import { Button, Card, DateText, EmptyState, Skeleton, StatCard, StatusBadge } from '../components/InternalUi';
 import { apiRequest } from '../lib/api';
 import { formatStatus } from '../lib/formatters';
+import AdminTenantCallsDialog from './AdminTenantCallsDialog';
 
 interface AdminOverview {
   summary: {
@@ -48,6 +50,7 @@ function formatMinutes(seconds: number): string {
 }
 
 export default function AdminPage() {
+  const [selectedTenant, setSelectedTenant] = useState<AdminOverview['tenants'][number] | null>(null);
   const overviewQuery = useQuery({
     queryKey: ['admin-overview'],
     queryFn: () => apiRequest<AdminOverview>('/admin/overview'),
@@ -75,7 +78,7 @@ export default function AdminPage() {
           {overview.tenants.length === 0 ? <EmptyState title="No business accounts" description="Accounts will appear here after registration." /> : (
             <div className="pl-report-campaign-table">
               <table>
-                <thead><tr><th>Business</th><th>Type</th><th>Status</th><th>Users</th><th>Business calls</th><th>Call minutes</th><th>Test calls</th><th>Test minutes</th></tr></thead>
+                <thead><tr><th>Business</th><th>Type</th><th>Status</th><th>Users</th><th>Business calls</th><th>Call minutes</th><th>Test calls</th><th>Test minutes</th><th>Details</th></tr></thead>
                 <tbody>{overview.tenants.map((tenant) => (
                   <tr key={tenant.id}>
                     <td><strong>{tenant.name}</strong><small>{tenant.slug}</small></td>
@@ -86,6 +89,7 @@ export default function AdminPage() {
                     <td>{formatMinutes(tenant.callDurationSeconds)}</td>
                     <td>{tenant.audioTestCallCount.toLocaleString('en-IN')}</td>
                     <td>{formatMinutes(tenant.audioTestDurationSeconds)}</td>
+                    <td><Button variant="secondary" type="button" className="pl-admin-view-calls" onClick={() => setSelectedTenant(tenant)}><Eye size={13} /> View calls</Button></td>
                   </tr>
                 ))}</tbody>
               </table>
@@ -117,6 +121,7 @@ export default function AdminPage() {
           )}
         </Card>
       </>}
+      {selectedTenant && <AdminTenantCallsDialog tenant={selectedTenant} onClose={() => setSelectedTenant(null)} />}
     </InternalLayout>
   );
 }

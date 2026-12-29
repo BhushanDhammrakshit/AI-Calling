@@ -49,6 +49,13 @@ Registration accepts optional `accountType: "BUSINESS" | "DEVELOPER_API"`; omitt
 
 All protected routes require `Authorization: Bearer <access-token>`. The tenant is derived exclusively from the verified JWT payload.
 
+## Platform administration
+
+- `GET /api/admin/overview` (Super Admin only; account and user usage totals)
+- `GET /api/admin/tenants/:tenantId/calls?type=business|test&page=1` (Super Admin only; paginated call records, 25 per page)
+
+The call detail response includes timestamps, status, duration, and call-specific metadata. Test-call records also include batch metadata and their ordered status events.
+
 ## Calling API for integrations
 
 Sign in to the workspace and open **Developer API** to create/revoke keys, upload MP3/WAV audio, and view usage. A newly created key is displayed once; store it securely on your server.

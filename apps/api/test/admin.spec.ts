@@ -26,9 +26,76 @@ describe('AdminController', () => {
     } as never)).toEqual({ tenants: [] });
     expect(service.overview).toHaveBeenCalledTimes(1);
   });
+
+  it('only serves tenant call details to an authorized Super Admin', () => {
+    const service = { tenantCalls: jest.fn().mockReturnValue({ calls: [] }) };
+    const controller = new AdminController(service as never);
+    const request = { user: { role: 'Super Admin', permissions: ['admin:*'] } };
+
+    expect(() => controller.tenantCalls({
+      user: { role: 'Business Owner', permissions: ['admin:*'] },
+    } as never, 'tenant-1')).toThrow(ForbiddenException);
+    expect(controller.tenantCalls(request as never, 'tenant-1', 'test', '2')).toEqual({ calls: [] });
+    expect(service.tenantCalls).toHaveBeenCalledWith('tenant-1', 'test', 2);
+  });
 });
 
 describe('AdminService', () => {
+  it('returns paginated business-call details scoped to the requested account', async () => {
+    const tenant = { id: 'tenant-1', name: 'DigiDrugs', slug: 'digidrugs', accountType: 'DEVELOPER_API' };
+    const prisma = {
+      tenant: { findUnique: jest.fn().mockResolvedValue(tenant) },
+      call: {
+        count: jest.fn().mockResolvedValue(26),
+        findMany: jest.fn().mockResolvedValue([{ id: 'call-1', status: 'COMPLETED', durationSeconds: 62 }]),
+      },
+    } as unknown as PrismaService;
+    const service = new AdminService(prisma);
+
+    const result = await service.tenantCalls('tenant-1', 'business', 2);
+
+    expect(result).toMatchObject({ tenant, type: 'business', page: 2, pageSize: 25, total: 26 });
+    expect(prisma.call.count).toHaveBeenCalledWith({ where: { tenantId: 'tenant-1' } });
+    expect(prisma.call.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { tenantId: 'tenant-1' },
+      skip: 25,
+      take: 25,
+      orderBy: { createdAt: 'desc' },
+    }));
+  });
+
+  it('returns test-call timestamps, provider details, and events for the requested account', async () => {
+    const tenant = { id: 'tenant-1', name: 'DigiDrugs', slug: 'digidrugs', accountType: 'DEVELOPER_API' };
+    const testCall = { id: 'test-1', status: 'COMPLETED', durationSeconds: 62, events: [{ eventType: 'COMPLETED' }] };
+    const prisma = {
+      tenant: { findUnique: jest.fn().mockResolvedValue(tenant) },
+      audioTestCall: {
+        count: jest.fn().mockResolvedValue(1),
+        findMany: jest.fn().mockResolvedValue([testCall]),
+      },
+    } as unknown as PrismaService;
+    const service = new AdminService(prisma);
+
+    const result = await service.tenantCalls('tenant-1', 'test', 1);
+
+    expect(result).toMatchObject({ tenant, type: 'test', page: 1, pageSize: 25, total: 1, calls: [testCall] });
+    expect(prisma.audioTestCall.count).toHaveBeenCalledWith({ where: { tenantId: 'tenant-1' } });
+    expect(prisma.audioTestCall.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { tenantId: 'tenant-1' },
+      skip: 0,
+      take: 25,
+      orderBy: { createdAt: 'desc' },
+      select: expect.objectContaining({ events: expect.any(Object), batch: expect.any(Object), initiatedAt: true }),
+    }));
+  });
+
+  it('rejects invalid call types and page numbers', async () => {
+    const service = new AdminService({} as PrismaService);
+
+    await expect(service.tenantCalls('tenant-1', 'all', 1)).rejects.toThrow('Call type must be business or test');
+    await expect(service.tenantCalls('tenant-1', 'test', 0)).rejects.toThrow('Page must be a positive integer');
+  });
+
   it('aggregates tenant usage and attributes audio test calls to their batch creator', async () => {
     const lastInitiatedAt = new Date('2026-12-29T10:30:00.000Z');
     const prisma = {
