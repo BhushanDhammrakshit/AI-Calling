@@ -237,7 +237,7 @@ export default function OperationsPage() {
         </div>
       </div>
 
-      {(followUpsQuery.isLoading || commitmentsQuery.isLoading) && <div className="pl-list-skeleton" aria-label="Loading follow-ups">{[1, 2, 3].map((item) => <Skeleton key={item} />)}</div>}
+      {(followUpsQuery.isLoading || commitmentsQuery.isLoading) && <div className="pl-list-skeleton" role="status" aria-label="Loading follow-ups">{[1, 2, 3].map((item) => <Skeleton key={item} />)}</div>}
       {(followUpsQuery.error || commitmentsQuery.error) && <div className="pl-error-banner" role="alert"><span>{followUpsQuery.error?.message ?? commitmentsQuery.error?.message}</span><button type="button" onClick={() => { void followUpsQuery.refetch(); void commitmentsQuery.refetch(); }}><RefreshCw size={14} /> Try again</button></div>}
       {customersQuery.error && <div className="pl-error-banner" role="alert"><span>{customersQuery.error.message}</span><button type="button" onClick={() => void customersQuery.refetch()}>Try again</button></div>}
       {!followUpsQuery.isLoading && !commitmentsQuery.isLoading && !followUpsQuery.error && !commitmentsQuery.error && visibleItems.length === 0 && (

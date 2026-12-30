@@ -6,6 +6,17 @@ import App from './App';
 import './styles.css';
 import './redesign.css';
 
+if (!document.querySelector('link[rel="canonical"]')) {
+  const canonical = document.createElement('link');
+  canonical.rel = 'canonical';
+  canonical.href = location.origin;
+  document.head.append(canonical);
+  const image = document.createElement('meta');
+  image.setAttribute('property', 'og:image');
+  image.content = new URL('/promise-line-mark.png', location.origin).href;
+  document.head.append(image);
+}
+
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false } },
 });

@@ -532,7 +532,7 @@ export default function CustomersPage() {
         </div>
       )}
 
-      {customerQuery.isLoading && <div className="pl-list-skeleton" aria-label="Loading customers">{[1, 2, 3, 4].map((item) => <Skeleton key={item} />)}</div>}
+      {customerQuery.isLoading && <div className="pl-list-skeleton" role="status" aria-label="Loading customers">{[1, 2, 3, 4].map((item) => <Skeleton key={item} />)}</div>}
       {customerQuery.error && <div className="pl-error-banner" role="alert"><span>{customerQuery.error.message}</span><button type="button" onClick={() => void customerQuery.refetch()}>Try again</button></div>}
       {customerQuery.data && filteredCustomers.length === 0 && (
         <EmptyState title={customerQuery.data.total === 0 ? 'No customers yet' : 'No customers match these filters'} description={customerQuery.data.total === 0 ? 'Add your first customer or import a CSV to get started.' : 'Change a filter or search term to find a customer.'} action={customerQuery.data.total === 0 && canManage ? <Button type="button" onClick={() => setFormOpen(true)}>Add customer</Button> : undefined} />

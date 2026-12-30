@@ -110,7 +110,7 @@ export default function InternalLayout({
             {!developerOnly && <Link className="internal-primary-button pl-call-now" to="/customers"><span aria-hidden="true">+</span> Call now</Link>}
           </div>
         </div>
-        <div className="pl-breadcrumb-mobile" aria-label="Breadcrumb"><span>Workspace</span><span aria-hidden="true">/</span>{title}</div>
+        <div className="pl-breadcrumb-mobile" role="navigation" aria-label="Breadcrumb"><span>Workspace</span><span aria-hidden="true">/</span>{title}</div>
         <PageHeader eyebrow={eyebrow} title={title} description={description} actions={actions} />
         {children}
       </section>

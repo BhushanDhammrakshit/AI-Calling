@@ -132,7 +132,7 @@ export default function CallsPage() {
           <span className="pl-filter-count"><Filter size={14} /> {filteredCalls.length} calls</span>
         </div>
       </div>
-      {query.isLoading && <div className="pl-list-skeleton" aria-label="Loading calls">{[1, 2, 3, 4].map((item) => <Skeleton key={item} />)}</div>}
+      {query.isLoading && <div className="pl-list-skeleton" role="status" aria-label="Loading calls">{[1, 2, 3, 4].map((item) => <Skeleton key={item} />)}</div>}
       {query.error && <div className="pl-error-banner" role="alert"><span>{query.error.message}</span><button type="button" onClick={() => void query.refetch()}>Try again</button></div>}
       {query.data?.length === 0 && <EmptyState title="No calls yet" description="Calls will show here after starting a campaign." />}
       {query.data && query.data.length > 0 && (

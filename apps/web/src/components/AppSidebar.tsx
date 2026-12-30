@@ -2,6 +2,8 @@ import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   Activity,
+  Menu,
+  X,
   Bot,
   BriefcaseBusiness,
   Building2,
@@ -98,6 +100,7 @@ export default function AppSidebar({ active }: AppSidebarProps) {
     : isSuperAdmin()
       ? [...navigation, ...adminNavigation]
       : navigation;
+  const [open, setOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('sidebarCollapsed') === 'true');
 
   function toggleCollapsed() {
@@ -114,7 +117,14 @@ export default function AppSidebar({ active }: AppSidebarProps) {
   }
 
   return (
-    <aside className={`app-sidebar${collapsed ? ' app-sidebar--collapsed' : ''}`}>
+    <aside data-open={open} onKeyDown={event => {
+      if (event.key === 'Escape' && open) {
+        setOpen(false);
+        event.currentTarget.querySelector<HTMLButtonElement>('.mobile-toggle')?.focus();
+      }
+    }} onBlur={event => {
+      if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+    }} className={`app-sidebar${collapsed ? ' app-sidebar--collapsed' : ''}`}>
       <Link
         className="app-sidebar__brand-link"
         to={developerOnly ? '/api' : '/dashboard'}
@@ -131,7 +141,12 @@ export default function AppSidebar({ active }: AppSidebarProps) {
       >
         {collapsed ? <ChevronRight size={16} /> : <ChevronLeft size={16} />}
       </button>
-      <nav className="app-sidebar__nav" aria-label="Primary navigation">
+      <button className="mobile-toggle" aria-expanded={open} aria-controls="workspace-nav" onClick={() => setOpen(!open)} type="button">
+        {open ? <X size={18} /> : <Menu size={18} />} {open ? 'Close' : 'Menu'}
+      </button>
+      <nav id="workspace-nav" onClick={event => {
+        if ((event.target as Element).closest('a')) setOpen(false);
+      }} className="app-sidebar__nav" aria-label="Primary navigation">
         {sidebarNavigation.map((group) => (
           <div className="app-sidebar__group" key={group.label}>
             <p className="app-sidebar__group-label">{group.label}</p>
@@ -141,6 +156,7 @@ export default function AppSidebar({ active }: AppSidebarProps) {
                 className={`app-sidebar__link${active === page ? ' app-sidebar__link--active' : ''}`}
                 to={to}
                 aria-current={active === page ? 'page' : undefined}
+                aria-label={label}
                 title={collapsed ? label : undefined}
               >
                 <Icon size={17} strokeWidth={1.8} aria-hidden="true" />
@@ -155,7 +171,7 @@ export default function AppSidebar({ active }: AppSidebarProps) {
             className={`app-sidebar__link${active === 'ai-test' ? ' app-sidebar__link--active' : ''}`}
             to="/ai-test"
             aria-current={active === 'ai-test' ? 'page' : undefined}
-            title={collapsed ? 'Test AI' : undefined}
+            aria-label="Test AI" title={collapsed ? 'Test AI' : undefined}
           >
             <Settings2 size={17} strokeWidth={1.8} aria-hidden="true" />
             <span>Test AI</span>
@@ -164,7 +180,7 @@ export default function AppSidebar({ active }: AppSidebarProps) {
             className={`app-sidebar__link${active === 'audio-test' ? ' app-sidebar__link--active' : ''}`}
             to="/audio-test"
             aria-current={active === 'audio-test' ? 'page' : undefined}
-            title={collapsed ? 'Test audio' : undefined}
+            aria-label="Test audio" title={collapsed ? 'Test audio' : undefined}
           >
             <Phone size={17} strokeWidth={1.8} aria-hidden="true" />
             <span>Test audio</span>
@@ -176,7 +192,7 @@ export default function AppSidebar({ active }: AppSidebarProps) {
           </div>
         </div>}
       </nav>
-      <button className="app-sidebar__logout" type="button" onClick={logout} title={collapsed ? 'Log out' : undefined}>
+      <button className="app-sidebar__logout" type="button" onClick={logout} aria-label="Log out" title={collapsed ? 'Log out' : undefined}>
         <LogOut size={17} aria-hidden="true" />
         <span>Log out</span>
       </button>

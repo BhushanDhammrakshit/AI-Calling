@@ -12,7 +12,7 @@ import {
   MessageCircleMore,
   Network,
   PhoneCall,
-  Play,
+  Menu,
   ShieldCheck,
   Sparkles,
   UserRoundCheck,
@@ -20,6 +20,7 @@ import {
   Workflow,
   X,
 } from 'lucide-react';
+import SamplePlayer from '../components/SamplePlayer';
 import BrandLogo from '../components/BrandLogo';
 
 const features = [
@@ -123,6 +124,7 @@ function Waveform({ compact = false }: { compact?: boolean }) {
 }
 
 export default function LandingPage() {
+  const [menu, setMenu] = useState(false);
   const [scrolled, setScrolled] = useState(false);
   const [openFaq, setOpenFaq] = useState<number | null>(0);
 
@@ -133,58 +135,54 @@ export default function LandingPage() {
     return () => window.removeEventListener('scroll', onScroll);
   }, []);
 
-  useEffect(() => {
-    const elements = document.querySelectorAll('[data-reveal]');
-    const observer = new IntersectionObserver(
-      (entries) => {
-        entries.forEach((entry) => {
-          if (entry.isIntersecting) {
-            entry.target.classList.add('is-visible');
-            observer.unobserve(entry.target);
-          }
-        });
-      },
-      { threshold: 0.14 },
-    );
-    elements.forEach((element) => observer.observe(element));
-    return () => observer.disconnect();
-  }, []);
-
   return (
     <main className="landing-page min-h-screen overflow-hidden text-white">
       <div className="grain" aria-hidden="true" />
       <div className="mesh mesh--one" aria-hidden="true" />
       <div className="mesh mesh--two" aria-hidden="true" />
 
-      <nav className={`site-nav ${scrolled ? 'site-nav--scrolled' : ''}`} aria-label="Main navigation">
+      <nav onKeyDown={event => {
+        if (event.key === 'Escape' && menu) {
+          setMenu(false);
+          event.currentTarget.querySelector<HTMLButtonElement>('.mobile-toggle')?.focus();
+        }
+      }} onBlur={event => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setMenu(false);
+      }} onClick={event => {
+        if ((event.target as Element).closest('a')) setMenu(false);
+      }} className={`site-nav ${scrolled ? 'site-nav--scrolled' : ''}`} aria-label="Main navigation">
         <div className="mx-auto flex h-20 max-w-7xl items-center justify-between px-5 lg:px-8">
           <Link to="/" aria-label="PromiseLine home"><BrandLogo inverse /></Link>
-          <div className="hidden items-center gap-8 lg:flex">
+          <div className="site-actions flex items-center gap-2 sm:gap-3">
+            <Link className="nav-link" to="/login">Sign in</Link>
+            <Link className="gradient-button gradient-button--small" to="/register">Start free <ArrowRight size={15} /></Link>
+            <button type="button" className="mobile-toggle" aria-label={menu ? 'Close menu' : 'Open menu'} aria-controls="site-links" aria-expanded={menu} onClick={() => setMenu(!menu)}>
+              {menu ? <X /> : <Menu />}
+            </button>
+          </div>
+          <div id="site-links" className={menu ? "site-links nav-open" : "site-links"}>
             <a href="#product">Product</a>
             <a href="#developer-api">Calling API</a>
             <a href="#how-it-works">How it works</a>
-            <a href="#pricing">Pricing</a>
+            <a href="#pricing">Free trial</a>
             <a href="#faq">FAQ</a>
-          </div>
-          <div className="flex items-center gap-2 sm:gap-3">
-            <Link className="nav-link" to="/login">Sign in</Link>
-            <Link className="gradient-button gradient-button--small" to="/register">Start free <ArrowRight size={15} /></Link>
+            <Link className="sm:hidden" to="/login">Sign in</Link>
           </div>
         </div>
       </nav>
 
       <section className="hero relative mx-auto grid max-w-7xl gap-14 px-5 pb-24 pt-28 lg:grid-cols-[1.05fr_.95fr] lg:items-center lg:px-8 lg:pb-32 lg:pt-36">
-        <div className="relative z-10" data-reveal>
+        <div className="relative z-10">
           <div className="eyebrow-pill"><Sparkles size={14} /> Now supporting 8 Indian languages</div>
           <h1 className="mt-7 max-w-4xl text-5xl font-semibold leading-[1.02] tracking-[-0.055em] sm:text-6xl lg:text-[5.25rem]">
-            Every payment reminder deserves a <span className="gradient-text">human conversation.</span>
+            Payment reminders with a <span className="gradient-text">human touch.</span>
           </h1>
           <p className="mt-7 max-w-2xl text-lg leading-8 text-zinc-400 sm:text-xl">
-            PromiseLine is an AI voice agent that makes respectful outbound payment calls, understands customer intent, and captures the next step automatically.
+            PromiseLine calls customers in their language, records payment commitments and schedules follow-ups.
           </p>
           <div className="mt-9 flex flex-wrap gap-3">
             <Link className="gradient-button" to="/register">Create your workspace <ArrowRight size={18} /></Link>
-            <Link className="ghost-button" to="/login">Sign in to PromiseLine</Link>
+            <Link className="ghost-button" to="/login">Sign in</Link>
           </div>
           <div className="mt-8 flex flex-wrap items-center gap-x-5 gap-y-3 text-xs text-zinc-500">
             <span className="flex items-center gap-2"><Check size={14} className="text-violet-400" /> No credit card</span>
@@ -193,10 +191,10 @@ export default function LandingPage() {
           </div>
         </div>
 
-        <div className="hero-demo relative z-10" data-reveal>
+        <div className="hero-demo relative z-10">
           <div className="orbit-card orbit-card--top">
             <span className="orbit-icon"><BarChart3 size={14} /></span>
-            <div><strong>98%</strong><small>call completion</small></div>
+            <div><strong>AI voice</strong><small>call preview</small></div>
           </div>
           <div className="orbit-card orbit-card--bottom">
             <span className="orbit-icon"><Languages size={14} /></span>
@@ -205,7 +203,7 @@ export default function LandingPage() {
           <div className="call-panel">
             <div className="call-panel__top">
               <div>
-                <p>LIVE AI CALL</p>
+                <p>SAMPLE CALL</p>
                 <span><i /> Connected · 01:42</span>
               </div>
               <span className="call-id">PL–2849</span>
@@ -235,15 +233,15 @@ export default function LandingPage() {
 
       <section className="trust-strip border-y border-white/[0.06]">
         <div className="mx-auto max-w-7xl px-5 py-7 lg:px-8">
-          <p>Trusted by forward-thinking teams at</p>
+          <p>Supported languages</p>
           <div className="logo-row">
-            <span>Northstar</span><span>HELIOS</span><span>Arcline</span><span>ORBITAL</span><span>Vertex Labs</span>
+            {['Hindi', 'Marathi', 'Tamil', 'Telugu', 'Kannada', 'Bengali', 'Gujarati', 'English'].map(language => <span key={language}>{language}</span>)}
           </div>
         </div>
       </section>
 
       <section id="product" className="section-shell">
-        <div className="section-heading" data-reveal>
+        <div className="section-heading">
           <div>
             <p className="section-kicker">One intelligent voice layer</p>
             <h2>Everything a payment conversation needs.</h2>
@@ -254,7 +252,7 @@ export default function LandingPage() {
           {features.map((feature, index) => {
             const Icon = feature.icon;
             return (
-              <article key={feature.title} className={`bento-card ${feature.className}`} data-reveal style={{ transitionDelay: `${index * 70}ms` }}>
+              <article key={feature.title} className={`bento-card ${feature.className}`} style={{ transitionDelay: `${index * 70}ms` }}>
                 <div className="bento-icon"><Icon size={20} /></div>
                 <div>
                   <h3>{feature.title}</h3>
@@ -280,7 +278,7 @@ export default function LandingPage() {
       </section>
 
       <section id="developer-api" className="section-shell section-shell--border">
-        <div className="developer-api-promo" data-reveal>
+        <div className="developer-api-promo">
           <div className="developer-api-promo__copy">
             <span className="developer-api-promo__icon"><Code2 size={20} /></span>
             <p className="section-kicker">For developers</p>
@@ -305,14 +303,14 @@ export default function LandingPage() {
       </section>
 
       <section id="how-it-works" className="section-shell section-shell--border">
-        <div className="section-heading section-heading--center" data-reveal>
+        <div className="section-heading section-heading--center">
           <div>
             <p className="section-kicker">How it works</p>
             <h2>From dial to decision in four steps.</h2>
           </div>
           <p>PromiseLine handles the conversation and turns the result into a clear next action.</p>
         </div>
-        <div className="steps" data-reveal>
+        <div className="steps">
           {howItWorks.map((item, index) => {
             const Icon = item.icon;
             return (
@@ -332,19 +330,19 @@ export default function LandingPage() {
 
       <section id="conversation" className="section-shell">
         <div className="conversation-grid">
-          <div className="conversation-copy" data-reveal>
-            <p className="section-kicker">Hear how natural it sounds</p>
-            <h2>A conversation customers don’t want to hang up on.</h2>
+          <div className="conversation-copy">
+            <p className="section-kicker">Sample conversation</p>
+            <h2>How a reminder becomes a payment plan.</h2>
             <p>PromiseLine listens for context, understands constraints, and offers a realistic option—without pressure or robotic scripts.</p>
-            <button className="ghost-button" type="button"><Play size={17} fill="currentColor" /> Listen to a sample call</button>
+            <SamplePlayer lines={conversation} />
             <div className="outcome-card">
               <span><CalendarCheck size={18} /></span>
-              <div><small>OUTCOME CAPTURED</small><strong>Payment promised · Next Friday</strong><p>Follow-up reminder requested</p></div>
+              <div><small>OUTCOME CAPTURED</small><strong>Payment promised · Next Friday</strong><p>Afternoon payment agreed</p></div>
             </div>
           </div>
-          <div className="transcript-panel" data-reveal>
+          <div className="transcript-panel">
             <div className="transcript-header">
-              <div><span className="status-dot" /><div><strong>Payment reminder call</strong><small>Sample transcript · 02:18</small></div></div>
+              <div><span className="status-dot" /><div><strong>Payment reminder call</strong><small>Sample transcript</small></div></div>
               <span className="transcript-chip">OUTCOME CAPTURED</span>
             </div>
             <div className="transcript-body">
@@ -358,13 +356,13 @@ export default function LandingPage() {
                 </div>
               ))}
             </div>
-            <div className="transcript-footer"><span><Volume2 size={14} /> AI voice active</span><span>English · 1.0x</span></div>
+            <div className="transcript-footer"><span><Volume2 size={14} /> Sample dialogue</span><span>English · 1.0x</span></div>
           </div>
         </div>
       </section>
 
       <section id="trust" className="section-shell section-shell--border">
-        <div className="trust-heading" data-reveal>
+        <div className="trust-heading">
           <p className="section-kicker">Trust, built in</p>
           <h2>Respectful by design.<br /><span className="gradient-text">Compliant by workflow.</span></h2>
           <p>Payment conversations need care. PromiseLine keeps the experience clear, calm, and aligned with consent and opt-out expectations.</p>
@@ -373,7 +371,7 @@ export default function LandingPage() {
           {trustPoints.map((item, index) => {
             const Icon = item.icon;
             return (
-              <article key={item.title} data-reveal style={{ transitionDelay: `${index * 70}ms` }}>
+              <article key={item.title} style={{ transitionDelay: `${index * 70}ms` }}>
                 <span><Icon size={21} /></span>
                 <h3>{item.title}</h3>
                 <p>{item.text}</p>
@@ -384,14 +382,14 @@ export default function LandingPage() {
       </section>
 
       <section id="pricing" className="section-shell">
-        <div className="cta-panel" data-reveal>
+        <div className="cta-panel">
           <div className="cta-glow" aria-hidden="true" />
-          <p className="section-kicker">Ready when you are</p>
+          <p className="section-kicker">14-day free trial</p>
           <h2>Ready to automate your reminder calls?</h2>
           <p>Start with a single campaign or bring your whole customer workflow. PromiseLine grows with your team.</p>
           <div>
-            <Link className="gradient-button" to="/register">Book a demo <ArrowRight size={18} /></Link>
-            <Link className="ghost-button" to="/register">Start free</Link>
+            <Link className="gradient-button" to="/register">Create workspace <ArrowRight size={18} /></Link>
+            <a className="ghost-button" href="#conversation">Sample call</a>
           </div>
           <span className="cta-note"><Check size={14} /> No credit card required</span>
         </div>
@@ -399,12 +397,12 @@ export default function LandingPage() {
 
       <section id="faq" className="section-shell section-shell--border">
         <div className="faq-layout">
-          <div className="faq-heading" data-reveal>
+          <div className="faq-heading">
             <p className="section-kicker">FAQ</p>
             <h2>Questions,<br />answered.</h2>
             <p>Everything you need to understand how PromiseLine works in the real world.</p>
           </div>
-          <div className="faq-list" data-reveal>
+          <div className="faq-list">
             {faqs.map((faq, index) => {
               const isOpen = openFaq === index;
               return (
@@ -412,7 +410,7 @@ export default function LandingPage() {
                   <button type="button" onClick={() => setOpenFaq(isOpen ? null : index)} aria-expanded={isOpen}>
                     <span>{faq.question}</span><ChevronDown size={19} />
                   </button>
-                  <div className="faq-answer"><p>{faq.answer}</p></div>
+                  <div aria-hidden={!isOpen} className="faq-answer"><p>{faq.answer}</p></div>
                 </div>
               );
             })}
@@ -425,20 +423,19 @@ export default function LandingPage() {
           <div>
             <Link to="/" aria-label="PromiseLine home"><BrandLogo inverse /></Link>
             <p>Polite, multilingual AI voice calling that turns payment conversations into clear next steps.</p>
-            <div className="social-links">
-              <a href="https://www.linkedin.com" target="_blank" rel="noreferrer" aria-label="LinkedIn">
-                <svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true"><path d="M5.3 8.2H2.1V21h3.2V8.2ZM3.7 2a1.9 1.9 0 1 0 0 3.8 1.9 1.9 0 0 0 0-3.8ZM21.8 13.7c0-3.8-2-5.6-4.7-5.6-2.2 0-3.1 1.2-3.7 2V8.2h-3.2V21h3.2v-6.3c0-1.7.3-3.3 2.4-3.3 2.1 0 2.1 1.9 2.1 3.4V21h3.2l.7-7.3Z" /></svg>
-              </a>
-              <a href="https://x.com" target="_blank" rel="noreferrer" aria-label="X"><X size={17} /></a>
-              <a href="https://github.com" target="_blank" rel="noreferrer" aria-label="GitHub">
-                <svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true"><path d="M12 2a10 10 0 0 0-3.16 19.49c.5.09.68-.22.68-.48v-1.86c-2.78.61-3.37-1.18-3.37-1.18-.45-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.61.07-.61 1 .07 1.53 1.03 1.53 1.03.89 1.53 2.34 1.09 2.91.83.09-.65.35-1.09.63-1.34-2.22-.25-4.56-1.11-4.56-4.94 0-1.09.39-1.98 1.03-2.68-.1-.25-.45-1.27.1-2.64 0 0 .84-.27 2.75 1.02A9.58 9.58 0 0 1 12 7.3c.85 0 1.71.11 2.51.34 1.91-1.29 2.75-1.02 2.75-1.02.55 1.37.2 2.39.1 2.64.64.7 1.03 1.59 1.03 2.68 0 3.84-2.34 4.68-4.57 4.93.36.31.68.92.68 1.86v2.76c0 .27.18.58.69.48A10 10 0 0 0 12 2Z" /></svg>
-              </a>
-            </div>
+            {[
+              ['LinkedIn', import.meta.env.VITE_LINKEDIN_URL],
+              ['X', import.meta.env.VITE_X_URL],
+              ['GitHub', import.meta.env.VITE_GITHUB_URL],
+            ].map(([name, url]) => url && <a key={name} href={url} target="_blank" rel="noreferrer">{name}</a>)}
           </div>
-          <div><h3>Product</h3><a href="#product">Features</a><a href="#how-it-works">How it works</a><a href="#pricing">Pricing</a></div>
-          <div><h3>Company</h3><a href="#conversation">Sample call</a><a href="#trust">About</a><a href="#faq">Support</a></div>
-          <div><h3>Legal</h3><a href="#trust">Privacy</a><a href="#trust">Terms</a><a href="#trust">Responsible use</a></div>
-          <div><h3>Resources</h3><a href="#developer-api">Calling API</a><a href="#conversation">Call examples</a><a href="#trust">Compliance</a></div>
+          <div><h3>Product</h3><a href="#product">Features</a><a href="#how-it-works">How it works</a><a href="#pricing">Free trial</a></div>
+          <div><h3>Account</h3><Link to="/login">Sign in</Link><Link to="/register">Register</Link></div>
+          <div><h3>Trust</h3><a href="#trust">Responsible use</a>
+            {import.meta.env.VITE_PRIVACY_URL && <a href={import.meta.env.VITE_PRIVACY_URL}>Privacy</a>}
+            {import.meta.env.VITE_TERMS_URL && <a href={import.meta.env.VITE_TERMS_URL}>Terms</a>}
+          </div>
+          <div><h3>Resources</h3><a href="#developer-api">Calling API</a><a href="#conversation">Call examples</a><a href="#faq">FAQ</a></div>
         </div>
         <div className="footer-bottom"><span>© 2026 PromiseLine. All rights reserved.</span><span>Built for respectful conversations.</span></div>
       </footer>

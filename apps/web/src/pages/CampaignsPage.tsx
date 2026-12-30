@@ -139,7 +139,7 @@ export default function CampaignsPage() {
 
       <section className="pl-campaign-list">
         <header className="pl-panel__header"><div><h2>Campaign history</h2><p>Direct quick calls are listed in Calls, not here.</p></div></header>
-        {campaignsQuery.isLoading && <div className="pl-list-skeleton" aria-label="Loading campaigns">{[1, 2, 3].map((item) => <Skeleton key={item} />)}</div>}
+        {campaignsQuery.isLoading && <div className="pl-list-skeleton" role="status" aria-label="Loading campaigns">{[1, 2, 3].map((item) => <Skeleton key={item} />)}</div>}
         {campaignsQuery.error && <div className="pl-error-banner" role="alert"><span>{campaignsQuery.error.message}</span><button type="button" onClick={() => void campaignsQuery.refetch()}>Try again</button></div>}
         {campaignsQuery.data && campaigns.length === 0 && <EmptyState title="No campaigns yet" description="Start with a consented audience and a short, respectful script." action={canManage ? <Button type="button" onClick={() => { setWizardOpen(true); setCustomerPage(1); }}>Create your first campaign</Button> : undefined} />}
         {campaigns.length > 0 && <div className="pl-campaign-rows">{campaigns.map((campaign) => (
