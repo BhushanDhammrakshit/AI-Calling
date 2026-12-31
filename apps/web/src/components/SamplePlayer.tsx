@@ -72,7 +72,7 @@ export default function SamplePlayer({ lines }: { lines: Line[] }) {
         {(playing || paused || index > 0) && <button className="ghost-button" type="button" aria-label="Restart sample" onClick={() => play(0)}><RotateCcw size={17} /></button>}
       </div>
       <p className="mt-3 text-sm text-zinc-300">Browser voice preview · {ended ? 'Complete' : lines[index].speaker}</p>
-      <input className="w-full accent-violet-400" type="range" aria-label="Transcript line" min={1} max={lines.length} value={Math.min(index + 1, lines.length)}
+      <input className="w-full accent-teal-400" type="range" aria-label="Transcript line" min={1} max={lines.length} value={Math.min(index + 1, lines.length)}
         onChange={event => {
           const next = Number(event.target.value) - 1;
           if (playing) play(next);

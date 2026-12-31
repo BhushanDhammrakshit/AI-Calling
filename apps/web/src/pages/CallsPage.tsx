@@ -106,7 +106,7 @@ export default function CallsPage() {
   ];
 
   return (
-    <InternalLayout active="calls" eyebrow="Operate" title="Calls" description="Review call results, conversation outcomes, and follow-up needs.">
+    <InternalLayout>
       <div className="pl-list-toolbar">
         <div className="pl-saved-views" role="group" aria-label="Saved call views">
           {[
@@ -129,7 +129,7 @@ export default function CallsPage() {
           </Select>
           <Input type="date" aria-label="Calls from date" value={startDate} onChange={(event) => setStartDate(event.target.value)} />
           <Input type="date" aria-label="Calls to date" value={endDate} onChange={(event) => setEndDate(event.target.value)} />
-          <span className="pl-filter-count"><Filter size={14} /> {filteredCalls.length} calls</span>
+          <span className="pl-filter-count"><Filter size={14} /> {query.isLoading ? <Skeleton className="w-16" /> : `${filteredCalls.length} calls`}</span>
         </div>
       </div>
       {query.isLoading && <div className="pl-list-skeleton" role="status" aria-label="Loading calls">{[1, 2, 3, 4].map((item) => <Skeleton key={item} />)}</div>}

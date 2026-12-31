@@ -9,7 +9,7 @@ import { formatCallDuration } from '../lib/call-formatters';
 import { canViewAIDebug, isViewer } from '../lib/user-role';
 import { apiGapPreviewEnabled, callEventPreview, callTranscriptPreview } from '../lib/api-gap-preview';
 import InternalLayout from '../components/InternalLayout';
-import { Button, Card, DateText, EmptyState, PhoneText, Select, Skeleton, StatusBadge } from '../components/InternalUi';
+import { Button, Card, DateText, EmptyState, PhoneText, Select, Skeleton, StatusBadge, SkeletonRows } from '../components/InternalUi';
 import { CallRecord } from './CallsPage';
 
 interface CallAiTurn {
@@ -101,8 +101,6 @@ export default function CallDetailPage() {
 
   return (
     <InternalLayout
-      active="calls"
-      eyebrow="Call details"
       title={call ? call.customer.customerName : 'Call details'}
       description={call?.summary ?? undefined}
       actions={<Link className="internal-secondary-button pl-back-link" to="/calls"><ArrowLeft size={15} /> All calls</Link>}
@@ -155,7 +153,7 @@ export default function CallDetailPage() {
                   </button>
                   {debugOpen && (
                     <div className="pl-debug-content">
-                      {debugQuery.isLoading && <p>Loading AI turn logs…</p>}
+                      {debugQuery.isLoading && <SkeletonRows label="Loading AI turn logs" />}
                       {debugQuery.error && <p role="alert" className="text-red-700">{debugQuery.error.message}</p>}
                       {debugQuery.data?.length === 0 && <p>No AI turn logs are available for this call.</p>}
                       {debugQuery.data?.map((turn) => (

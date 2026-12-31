@@ -1,5 +1,6 @@
 import { FormEvent, useState } from 'react';
-import { Link, useLocation } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
 import { apiRequest } from '../lib/api';
 import AuthLayout from '../components/AuthLayout';
 import { getAccountType } from '../lib/session';
@@ -12,6 +13,8 @@ interface LoginResponse {
 
 export default function AuthPage() {
   const location = useLocation();
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -34,7 +37,8 @@ export default function AuthPage() {
         : getCurrentRole(result.accessToken) === 'super admin'
           ? '/admin'
           : getAccountType(result.accessToken) === 'DEVELOPER_API' ? '/api' : '/dashboard';
-      window.location.assign(destination);
+      queryClient.clear();
+      navigate(destination, { replace: true });
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Login failed');
     } finally {
@@ -49,11 +53,7 @@ export default function AuthPage() {
 
   return (
     <AuthLayout mode="login">
-      <div className="auth-card__heading">
-        <p>Welcome back</p>
-        <h2>Sign in to your workspace</h2>
-        <span>Continue to your PromiseLine dashboard.</span>
-      </div>
+      <h1>Sign in to PromiseLine</h1>
       <form onSubmit={submit} className="auth-form">
         <label>
           Work email <span>*</span>

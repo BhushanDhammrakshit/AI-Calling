@@ -35,8 +35,8 @@ export default function AcceptInvitePage() {
   }
 
   return (
-    <main className="flex min-h-screen items-center justify-center bg-slate-950 px-4">
-      <form onSubmit={submit} className="w-full max-w-md rounded-2xl bg-white p-8 shadow-2xl">
+    <main className="auth-page flex items-center justify-center px-4">
+      <form onSubmit={submit} className="w-full max-w-md rounded-3xl bg-white p-8 shadow-sm">
         <h1 className="text-2xl font-bold text-slate-900">Join the workspace</h1>
         <p className="mt-1 text-sm text-slate-500">Choose a password to activate your team account.</p>
         {!token && <p role="alert" className="mt-4 text-sm text-red-700">This invitation link is missing its token.</p>}
@@ -44,7 +44,7 @@ export default function AcceptInvitePage() {
           <input className="mt-2 w-full rounded-lg border border-slate-300 px-3 py-2" type="password" minLength={8} maxLength={128} autoComplete="new-password" required value={password} onChange={(event) => setPassword(event.target.value)} />
         </label>
         {error && <p role="alert" className="mt-4 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
-        <button className="mt-6 w-full rounded-lg bg-brand-600 px-4 py-2.5 font-semibold text-white hover:bg-brand-700 disabled:opacity-60" type="submit" disabled={!token || isSubmitting}>
+        <button className="mt-6 w-full rounded-full bg-[#0071e3] px-4 py-2.5 font-semibold text-white hover:bg-[#0066cc] disabled:opacity-60" type="submit" disabled={!token || isSubmitting}>
           {isSubmitting ? 'Joining...' : 'Accept invitation'}
         </button>
         <p className="mt-4 text-center text-sm text-slate-600"><Link className="font-semibold text-brand-700 hover:underline" to="/login">Back to sign in</Link></p>

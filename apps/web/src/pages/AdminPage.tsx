@@ -58,7 +58,7 @@ export default function AdminPage() {
   const overview = overviewQuery.data;
 
   return (
-    <InternalLayout active="admin" eyebrow="Platform" title="Admin dashboard" description="Review users and call activity across all accounts.">
+    <InternalLayout>
       <div className="pl-api-callout">
         <Building2 size={17} />
         <p><strong>Call attribution:</strong> Campaign calls are not linked to individual users. Audio test calls are attributed to the user who created the test batch.</p>

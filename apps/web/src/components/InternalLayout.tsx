@@ -1,16 +1,13 @@
 import { ReactNode, useEffect, useMemo, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { Command, Moon, Search, Sun, X } from 'lucide-react';
-import AppSidebar, { AppPage } from './AppSidebar';
+import { workspacePage } from '../workspace-pages';
 import { PageHeader } from './InternalUi';
 import { isDeveloperApiAccount } from '../lib/session';
 import { isSuperAdmin } from '../lib/user-role';
 
 interface InternalLayoutProps {
-  active: AppPage;
-  theme?: 'default' | 'landing';
-  eyebrow: string;
-  title: string;
+  title?: string;
   description?: string;
   actions?: ReactNode;
   children: ReactNode;
@@ -34,16 +31,16 @@ const pages = [
 ];
 
 export default function InternalLayout({
-  active,
-  theme = 'default',
-  eyebrow,
-  title,
-  description,
+  title: pageTitle,
+  description: pageDescription,
   actions,
   children,
   providerStatus,
 }: InternalLayoutProps) {
   const location = useLocation();
+  const page = workspacePage(location.pathname);
+  const title = pageTitle ?? page?.title ?? '';
+  const description = pageDescription ?? page?.description;
   const developerOnly = isDeveloperApiAccount();
   const superAdmin = isSuperAdmin();
   const [searchOpen, setSearchOpen] = useState(false);
@@ -65,6 +62,7 @@ export default function InternalLayout({
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
+      if (document.querySelector('dialog[open]')) return;
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
         setSearchOpen(true);
@@ -79,8 +77,7 @@ export default function InternalLayout({
   }, []);
 
   return (
-    <main className={`internal-shell${theme === 'landing' ? ' internal-shell--landing' : ''}`}>
-      <AppSidebar active={active} />
+    <>
       <section className="internal-content">
         <div className="pl-topbar">
           <div className="pl-topbar__crumbs"><span>Workspace</span><span aria-hidden="true">/</span><strong>{title}</strong></div>
@@ -111,7 +108,7 @@ export default function InternalLayout({
           </div>
         </div>
         <div className="pl-breadcrumb-mobile" role="navigation" aria-label="Breadcrumb"><span>Workspace</span><span aria-hidden="true">/</span>{title}</div>
-        <PageHeader eyebrow={eyebrow} title={title} description={description} actions={actions} />
+        <PageHeader eyebrow={page?.eyebrow ?? ''} title={title} description={description} actions={actions} />
         {children}
       </section>
       {searchOpen && (
@@ -131,6 +128,6 @@ export default function InternalLayout({
           </section>
         </div>
       )}
-    </main>
+    </>
   );
 }

@@ -21,6 +21,7 @@ import {
   WalletCards,
   Code2,
 } from 'lucide-react';
+import { preloadPage } from '../route-modules';
 import BrandLogo from './BrandLogo';
 import { isDeveloperApiAccount } from '../lib/session';
 import { isSuperAdmin } from '../lib/user-role';
@@ -44,6 +45,16 @@ export type AppPage =
 interface AppSidebarProps {
   active: AppPage;
 }
+
+function preloadLink(event: React.SyntheticEvent<HTMLAnchorElement>) {
+  preloadPage(event.currentTarget.pathname);
+}
+
+const preloadEvents = {
+  onMouseEnter: preloadLink,
+  onFocus: preloadLink,
+  onTouchStart: preloadLink,
+};
 
 const navigation = [
   {
@@ -155,6 +166,7 @@ export default function AppSidebar({ active }: AppSidebarProps) {
                 key={page}
                 className={`app-sidebar__link${active === page ? ' app-sidebar__link--active' : ''}`}
                 to={to}
+                {...preloadEvents}
                 aria-current={active === page ? 'page' : undefined}
                 aria-label={label}
                 title={collapsed ? label : undefined}
@@ -170,6 +182,7 @@ export default function AppSidebar({ active }: AppSidebarProps) {
           <Link
             className={`app-sidebar__link${active === 'ai-test' ? ' app-sidebar__link--active' : ''}`}
             to="/ai-test"
+            {...preloadEvents}
             aria-current={active === 'ai-test' ? 'page' : undefined}
             aria-label="Test AI" title={collapsed ? 'Test AI' : undefined}
           >
@@ -179,6 +192,7 @@ export default function AppSidebar({ active }: AppSidebarProps) {
           <Link
             className={`app-sidebar__link${active === 'audio-test' ? ' app-sidebar__link--active' : ''}`}
             to="/audio-test"
+            {...preloadEvents}
             aria-current={active === 'audio-test' ? 'page' : undefined}
             aria-label="Test audio" title={collapsed ? 'Test audio' : undefined}
           >

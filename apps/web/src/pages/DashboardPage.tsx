@@ -1,3 +1,4 @@
+import { formatPaymentRate } from '../lib/payment-rate';
 import { useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
@@ -152,15 +153,16 @@ export default function DashboardPage() {
 
   const callsToday = calls.data?.daily.find((day) => day.date === todayInIndia())?.calls ?? 0;
   const totalCommitments = Object.values(payments.data?.statusCounts ?? {}).reduce((total, count) => total + count, 0);
-  const promiseKeptRate = totalCommitments
-    ? Math.round(((payments.data?.statusCounts.PAID ?? 0) / totalCommitments) * 100)
-    : 0;
+  const stages = [
+    { label: 'Calls placed', value: summary.data?.totalCalls ?? 0, color: '#1877e6' },
+    { label: 'Conversations', value: summary.data?.successfulCalls ?? 0, color: '#009caa' },
+    { label: 'Promises recorded', value: totalCommitments, color: '#f18439' },
+    { label: 'Payments collected', value: payments.data?.statusCounts.PAID ?? 0, color: '#21a36c' },
+  ];
+  const largestStage = Math.max(1, ...stages.map(stage => stage.value));
 
   return (
     <InternalLayout
-      active="dashboard"
-      eyebrow="Your business at a glance"
-      title="Overview"
       providerStatus={calls.data?.providerCallHealth.status}
       actions={<button className="internal-secondary-button" type="button">Last 30 days <span aria-hidden="true">⌄</span></button>}
     >
@@ -173,7 +175,7 @@ export default function DashboardPage() {
       <section className="pl-kpi-strip" aria-label="Key performance indicators">
         <StatCard label="Amount promised" value={payments.data ? formatMoney(payments.data.pendingAmountCommitted) : <Skeleton className="pl-stat-skeleton" />} icon={<Wallet size={16} />} caption="Still pending" />
         <StatCard label="Amount collected" value={payments.data ? formatMoney(payments.data.paidAmount) : <Skeleton className="pl-stat-skeleton" />} tone="success" icon={<Wallet size={16} />} caption="Confirmed payments" />
-        <StatCard label="Promise kept rate" value={payments.data ? `${promiseKeptRate}%` : <Skeleton className="pl-stat-skeleton" />} tone="success" caption="Paid commitments" />
+        <StatCard label="Paid share of resolved promises" value={payments.data ? formatPaymentRate(payments.data.statusCounts) : <Skeleton className="pl-stat-skeleton" />} tone="success" caption="Paid and missed promises only" />
         <StatCard label="Answer rate" value={calls.data ? `${calls.data.answerRate}%` : <Skeleton className="pl-stat-skeleton" />} icon={<PhoneCall size={16} />} caption="Last 30 days" />
         <StatCard label="Calls today" value={calls.data ? callsToday : <Skeleton className="pl-stat-skeleton" />} icon={<PhoneCall size={16} />} caption="India time" />
       </section>
@@ -181,7 +183,7 @@ export default function DashboardPage() {
       <div className="pl-overview-grid">
         <section className="pl-panel pl-attention">
           <header className="pl-panel__header">
-            <div><h2>Needs attention</h2><p>Follow up on what matters today</p></div>
+            <div><h2>Needs attention</h2></div>
             <Link to="/operations">View inbox <ArrowRight size={14} /></Link>
           </header>
           {recentCalls.isLoading || followUps.isLoading || commitments.isLoading ? (
@@ -228,8 +230,8 @@ export default function DashboardPage() {
                 <XAxis type="number" allowDecimals={false} tick={{ fontSize: 10, fill: 'var(--internal-muted)' }} tickLine={false} axisLine={false} />
                 <YAxis type="category" dataKey="name" width={130} interval={0} tick={{ fontSize: 10, fill: 'var(--internal-muted)' }} tickLine={false} axisLine={false} />
                 <Tooltip />
-                <Bar dataKey="value" name="Calls" fill="#4a63f0" radius={[0, 4, 4, 0]} barSize={14}>
-                  {outcomes.map((outcome) => <Cell key={outcome.name} fill="#4a63f0" />)}
+                <Bar dataKey="value" name="Calls" fill="var(--internal-accent)" radius={[0, 4, 4, 0]} barSize={14}>
+                  {outcomes.map((outcome) => <Cell key={outcome.name} fill="var(--internal-accent)" />)}
                 </Bar>
               </BarChart>
             </ResponsiveContainer>
@@ -239,18 +241,17 @@ export default function DashboardPage() {
         <section className="pl-panel pl-funnel">
           <header className="pl-panel__header"><div><h2>Collection funnel</h2><p>From outreach to confirmed payment</p></div></header>
           {summary.isLoading || payments.isLoading ? <div className="pl-funnel__loading"><Skeleton /><Skeleton /><Skeleton /><Skeleton /></div> : summary.error || payments.error ? <div className="pl-inline-error" role="alert">Unable to load collection funnel.</div> : (
-            <div className="pl-funnel__steps">
-              {[
-                { label: 'Calls placed', value: summary.data?.totalCalls ?? 0, className: 'pl-funnel__step--blue' },
-                { label: 'Conversations', value: summary.data?.successfulCalls ?? 0, className: 'pl-funnel__step--indigo' },
-                { label: 'Promises recorded', value: (payments.data?.statusCounts.PENDING ?? 0) + (payments.data?.statusCounts.PAID ?? 0), className: 'pl-funnel__step--amber' },
-                { label: 'Payments collected', value: payments.data?.statusCounts.PAID ?? 0, className: 'pl-funnel__step--green' },
-              ].map((step) => (
-                <div className={`pl-funnel__step ${step.className}`} key={step.label}>
-                  <span>{step.label}</span><strong>{step.value.toLocaleString('en-IN')}</strong>
-                </div>
+            <ol className="pl-funnel__steps">
+              {stages.map(stage => (
+                <li className="pl-funnel__step" key={stage.label} style={{ color: stage.color }}>
+                  <strong>{stage.value.toLocaleString('en-IN')}</strong>
+                  <div className="pl-funnel__track" aria-hidden="true">
+                    <div style={{ height: `${stage.value / largestStage * 100}%` }} />
+                  </div>
+                  <span>{stage.label}</span>
+                </li>
               ))}
-            </div>
+            </ol>
           )}
         </section>
 
@@ -265,7 +266,7 @@ export default function DashboardPage() {
                   <YAxis tickFormatter={(value) => `₹${Number(value).toLocaleString('en-IN')}`} tick={{ fontSize: 9, fill: 'var(--internal-muted)' }} tickLine={false} axisLine={false} />
                   <Tooltip formatter={(value) => formatMoney(Number(value))} />
                   <Legend />
-                  <Bar dataKey="amount" name="Promised" fill="#94a3ff" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="amount" name="Promised" fill="#38bdf8" radius={[4, 4, 0, 0]} />
                   <Bar dataKey="paid" name="Collected" fill="#168653" radius={[4, 4, 0, 0]} />
                 </BarChart>
               </ResponsiveContainer>
@@ -275,7 +276,7 @@ export default function DashboardPage() {
       </div>
 
       <section className="pl-panel pl-campaign-health">
-        <header className="pl-panel__header"><div><h2>Campaign performance</h2><p>A quick look at your recent outreach</p></div><Link to="/campaigns">All campaigns <ArrowRight size={14} /></Link></header>
+        <header className="pl-panel__header"><div><h2>Campaign performance</h2></div><Link to="/campaigns">All campaigns <ArrowRight size={14} /></Link></header>
         {calls.isLoading ? <div className="pl-campaign-skeleton"><Skeleton /><Skeleton /><Skeleton /></div> : calls.error ? <div role="alert" className="pl-inline-error">Unable to load campaigns. <button type="button" onClick={() => void calls.refetch()}>Retry</button></div> : calls.data?.campaignPerformance.length ? (
           <div className="pl-table-scroll"><table className="pl-overview-table">
             <thead><tr><th>Campaign</th><th>Status</th><th>Recipients</th><th>Answered</th><th>Unsuccessful</th><th>Answer rate</th></tr></thead>

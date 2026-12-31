@@ -58,8 +58,8 @@ export default function ProfilePage() {
   }
 
   return (
-    <InternalLayout active="profile" eyebrow="Configure" title="Business profile" description="Keep your workspace and owner contact details current.">
-      <div className="pl-api-callout"><Building2 size={17} /><p><strong>{apiGapPreviewEnabled ? 'Development preview mode is enabled.' : 'Profile settings use the existing workspace endpoint.'}</strong> {apiGapPreviewEnabled ? 'Spoken name and timezone are synthetic preview values and are not saved to tenant data.' : 'Spoken business name and workspace timezone are not stored by the current API.'}</p></div>
+    <InternalLayout>
+      {apiGapPreviewEnabled && <div className="pl-api-callout">Spoken name and timezone are session previews only.</div>}
       {profileQuery.isLoading && <div className="pl-settings-loading"><Skeleton /><Skeleton /><Skeleton /></div>}
       {profileQuery.error && <div className="pl-error-banner" role="alert"><span>{profileQuery.error.message}</span><button type="button" onClick={() => void profileQuery.refetch()}>Try again</button></div>}
       {form && <form className="pl-profile-form" onSubmit={(event) => void submit(event)}>
@@ -71,8 +71,8 @@ export default function ProfilePage() {
             <label>Country<Input required maxLength={100} value={form.country} onChange={(event) => update('country', event.target.value)} /></label>
             <label>Preferred language<Select required value={form.preferredLanguage} onChange={(event) => update('preferredLanguage', event.target.value)}>{languages.map((language) => <option key={language}>{language}</option>)}</Select></label>
             <label>Speech recognition language<Select required value={form.sttLanguageCode} onChange={(event) => update('sttLanguageCode', event.target.value)}><option value="auto">Auto-detect mixed languages</option><option value="mr-IN">Marathi</option><option value="hi-IN">Hindi</option><option value="en-IN">English</option></Select></label>
-            <label>Spoken business name <Input disabled={!apiGapPreviewEnabled} value={spokenBusinessName} onChange={(event) => setSpokenBusinessName(event.target.value)} placeholder={apiGapPreviewEnabled ? 'Name spoken by the AI' : 'Not supported by the current API'} /></label>
-            <label>Workspace timezone <Select disabled={!apiGapPreviewEnabled} value={timezone} onChange={(event) => setTimezone(event.target.value)}><option value="Asia/Kolkata">Asia/Kolkata</option><option value="Asia/Dubai">Asia/Dubai</option><option value="UTC">UTC</option></Select></label>
+            {apiGapPreviewEnabled && <label>Spoken business name <Input disabled={!apiGapPreviewEnabled} value={spokenBusinessName} onChange={(event) => setSpokenBusinessName(event.target.value)} placeholder={apiGapPreviewEnabled ? 'Name spoken by the AI' : 'Not supported by the current API'} /></label>}
+            {apiGapPreviewEnabled && <label>Workspace timezone <Select disabled={!apiGapPreviewEnabled} value={timezone} onChange={(event) => setTimezone(event.target.value)}><option value="Asia/Kolkata">Asia/Kolkata</option><option value="Asia/Dubai">Asia/Dubai</option><option value="UTC">UTC</option></Select></label>}
           </div>
         </Card>
         <Card className="pl-settings-card">

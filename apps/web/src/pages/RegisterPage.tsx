@@ -1,5 +1,6 @@
 import { FormEvent, useState } from 'react';
-import { Link, useLocation } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
 import { apiRequest } from '../lib/api';
 import AuthLayout from '../components/AuthLayout';
 import { getAccountType, type AccountType } from '../lib/session';
@@ -22,6 +23,8 @@ const languages = [
 
 export default function RegisterPage() {
   const location = useLocation();
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const [accountType, setAccountType] = useState<AccountType>(() => (
     new URLSearchParams(location.search).get('accountType') === 'DEVELOPER_API'
       ? 'DEVELOPER_API'
@@ -74,7 +77,8 @@ export default function RegisterPage() {
         : null;
       const destination = validRequestedPath
         ?? (getAccountType(result.accessToken) === 'DEVELOPER_API' ? '/api' : '/dashboard');
-      window.location.assign(destination);
+      queryClient.clear();
+      navigate(destination, { replace: true });
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Registration failed');
     } finally {
@@ -88,15 +92,7 @@ export default function RegisterPage() {
 
   return (
     <AuthLayout mode="register">
-      <div className="auth-card__heading">
-        <p>{developerApiSignup ? 'Developer API' : 'Start your workspace'}</p>
-        <h2>{developerApiSignup ? 'Create a developer account' : 'Create your PromiseLine account'}</h2>
-        <span>
-          {developerApiSignup
-            ? 'Get an API-only workspace for keys, audio uploads, and call usage.'
-            : 'Set up your business workspace in a few steps.'}
-        </span>
-      </div>
+      <h1>{developerApiSignup ? 'Create a developer account' : 'Create your account'}</h1>
       <form onSubmit={submit} className="auth-form">
         <fieldset className="auth-account-type">
           <legend>Account type <span>*</span></legend>

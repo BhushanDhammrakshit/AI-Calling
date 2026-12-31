@@ -81,6 +81,7 @@ function Overlay({
     (firstFocusable ?? dialog)?.focus();
 
     function onKeyDown(event: KeyboardEvent) {
+      if (document.querySelector('dialog[open]')) return;
       if (event.key === 'Escape') {
         event.stopPropagation();
         onCloseRef.current();
@@ -176,8 +177,17 @@ export function Skeleton({ className = '' }: { className?: string }) {
   return <span className={`pl-skeleton ${className}`} aria-hidden="true" />;
 }
 
+export function SkeletonRows({ label }: { label: string }) {
+  return (
+    <div className="pl-list-skeleton" role="status" aria-label={label}>
+      {[1, 2, 3, 4].map(row => <Skeleton key={row} />)}
+    </div>
+  );
+}
+
 export function StatCard({
   label,
+  loading = false,
   value,
   tone = 'default',
   caption,
@@ -185,14 +195,15 @@ export function StatCard({
 }: {
   label: string;
   value: ReactNode;
+  loading?: boolean;
   tone?: 'default' | 'success' | 'warning' | 'danger';
   caption?: string;
   icon?: ReactNode;
 }) {
   return (
-    <article className="metric-card">
+    <article className="metric-card" aria-busy={loading}>
       <div className="metric-card__heading"><p>{label}</p>{icon && <span aria-hidden="true">{icon}</span>}</div>
-      <strong className={`metric-card__value metric-card__value--${tone}`}>{value}</strong>
+      <strong className={`metric-card__value metric-card__value--${tone}`}>{loading ? <Skeleton className="pl-stat-skeleton" /> : value}</strong>
       {caption && <small>{caption}</small>}
     </article>
   );

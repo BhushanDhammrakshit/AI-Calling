@@ -1,3 +1,4 @@
+import { useConfirmation, campaignConfirmation } from '../components/Confirmation';
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -38,6 +39,7 @@ interface Campaign {
 const languages = ['Hindi', 'Marathi', 'English', 'Gujarati', 'Tamil', 'Telugu', 'Kannada', 'Bengali'];
 
 export default function CampaignsPage() {
+  const confirmAction = useConfirmation();
   const queryClient = useQueryClient();
   const [wizardOpen, setWizardOpen] = useState(false);
   const [step, setStep] = useState(0);
@@ -99,11 +101,11 @@ export default function CampaignsPage() {
     (campaign) => !campaign.name.toLowerCase().startsWith('direct call'),
   ), [campaignsQuery.data]);
 
-  async function start(id: string) {
-    if (!window.confirm('Start this campaign now? This places real calls to customers with recorded consent.')) return;
+  async function start(campaign: Campaign) {
+    if (!(await confirmAction(campaignConfirmation(campaign.name, campaign._count.calls)))) return;
     setMessage('');
     try {
-      await startCampaign.mutateAsync(id);
+      await startCampaign.mutateAsync(campaign.id);
     } catch (caught) {
       setMessage(caught instanceof Error ? caught.message : 'Unable to start campaign');
     }
@@ -124,17 +126,13 @@ export default function CampaignsPage() {
 
   return (
     <InternalLayout
-      active="campaigns"
-      eyebrow="Manage"
-      title="Campaigns"
-      description="Plan multilingual outreach and keep each launch easy to monitor."
       actions={canManage ? <Button type="button" onClick={() => { setWizardOpen(true); setFormError(''); setCustomerPage(1); }}><Plus size={15} /> Create campaign</Button> : undefined}
     >
       {message && <div className={`pl-toast-message${message.startsWith('Unable') ? ' pl-toast-message--error' : ''}`} role="status">{message}<button type="button" aria-label="Dismiss message" onClick={() => setMessage('')}>×</button></div>}
       <div className="pl-kpi-strip pl-campaign-kpis">
-        <StatCard label="Active campaigns" value={campaigns.filter((campaign) => campaign.status === 'RUNNING').length} />
-        <StatCard label="Recipients" value={campaigns.reduce((count, campaign) => count + campaign._count.calls, 0)} />
-        <StatCard label="Draft campaigns" value={campaigns.filter((campaign) => campaign.status === 'DRAFT').length} />
+        <StatCard loading={campaignsQuery.isLoading} label="Active campaigns" value={campaigns.filter((campaign) => campaign.status === 'RUNNING').length} />
+        <StatCard loading={campaignsQuery.isLoading} label="Recipients" value={campaigns.reduce((count, campaign) => count + campaign._count.calls, 0)} />
+        <StatCard loading={campaignsQuery.isLoading} label="Draft campaigns" value={campaigns.filter((campaign) => campaign.status === 'DRAFT').length} />
       </div>
 
       <section className="pl-campaign-list">
@@ -146,7 +144,7 @@ export default function CampaignsPage() {
           <article className="pl-campaign-row" key={campaign.id}>
             <div className="pl-campaign-row__identity"><span className="pl-campaign-row__icon"><Users size={17} /></span><div><Link to={`/campaigns/${encodeURIComponent(campaign.id)}`}>{campaign.name}</Link><p>{campaign.language} · {campaign._count.calls} recipients · Created <time>{new Intl.DateTimeFormat('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' }).format(new Date(campaign.createdAt))}</time></p></div></div>
             <div className="pl-campaign-row__status"><StatusBadge value={campaign.status} /><span>{campaign._count.calls} recipients</span></div>
-            {campaign.status === 'DRAFT' && canManage && <Button type="button" disabled={startCampaign.isPending} onClick={() => void start(campaign.id)}>{startCampaign.isPending ? 'Starting…' : 'Start calls'}</Button>}
+            {campaign.status === 'DRAFT' && canManage && <Button type="button" disabled={startCampaign.isPending} onClick={() => void start(campaign)}>{startCampaign.isPending ? 'Starting…' : 'Start calls'}</Button>}
           </article>
         ))}</div>}
       </section>

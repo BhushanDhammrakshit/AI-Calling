@@ -1,5 +1,7 @@
+import waveform from './audio-preview.json';
+import { Button, Card, Select, SkeletonRows, StatusBadge } from '../components/InternalUi';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Download, Pause, Play, RotateCcw, Volume2 } from 'lucide-react';
+import { AudioLines, Download, History, Pause, Phone, Play, RotateCcw, Volume2 } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import InternalLayout from '../components/InternalLayout';
 import { apiRequest } from '../lib/api';
@@ -75,9 +77,13 @@ export default function AudioTestPage() {
   const audioRef = useRef<HTMLAudioElement>(null);
   const batchRunnerRef = useRef(false);
   const queryClient = useQueryClient();
+  const [previewError, setPreviewError] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
-  const [duration, setDuration] = useState(0);
+  const [mediaDuration, setDuration] = useState(0);
+  const duration = Number.isFinite(mediaDuration) && mediaDuration > 0
+    ? mediaDuration
+    : waveform.durationSeconds;
   const [volume, setVolume] = useState(1);
   const [phoneNumbers, setPhoneNumbers] = useState('');
   const [consentConfirmed, setConsentConfirmed] = useState(false);
@@ -111,8 +117,13 @@ export default function AudioTestPage() {
   async function togglePlayback() {
     const audio = audioRef.current;
     if (!audio) return;
-    if (audio.paused) await audio.play();
-    else audio.pause();
+    setPreviewError(false);
+    try {
+      if (audio.paused) await audio.play();
+      else audio.pause();
+    } catch {
+      setPreviewError(true);
+    }
   }
 
   function restart() {
@@ -193,8 +204,9 @@ export default function AudioTestPage() {
     }
   }, [activeBatchId, batchesQuery.data, selectedBatchId]);
 
+  const numbers = phoneNumbers.split(',').map((number) => number.trim()).filter(Boolean);
+
   async function startBatch() {
-    const numbers = phoneNumbers.split(',').map((number) => number.trim()).filter(Boolean);
     if (numbers.length === 0) {
       setBatchError('Enter at least one phone number.');
       return;
@@ -258,35 +270,31 @@ export default function AudioTestPage() {
     }
   }
 
+  const progress = currentTime / duration;
+
   return (
-    <InternalLayout
-      active="audio-test"
-      eyebrow="Audio laboratory"
-      title="Recording playback test"
-      description="Preview the recording, then play it to consenting recipients one call at a time."
-    >
+    <InternalLayout>
       <div className="pl-audio-test">
-        <section className="pl-audio-test__preview">
-          <div className="pl-audio-test__phone">
-            <div className={`pl-audio-test__status${playing ? ' is-live' : ''}`}>
-              <span />
-              {playing ? 'Call audio preview playing' : 'Ready'}
-            </div>
-            <div className="pl-audio-test__avatar">
-              <Volume2 size={30} />
-            </div>
-            <h2>Recorded audio</h2>
-            <p>{recordingName}</p>
-            <div className="pl-audio-test__timer">
-              {formatTime(currentTime)} / {formatTime(duration)}
-            </div>
+        <Card className="pl-audio-test__preview">
+          <h2><AudioLines size={18} /> Recording preview</h2>
+          <p>{recordingName}</p>
+          <div className="pl-audio-test__wave">
+            {/* RMS levels from the bundled MP3, sampled in 120 equal intervals. */}
+            <svg aria-hidden="true" viewBox="0 0 480 100" preserveAspectRatio="none">
+              {waveform.levels.map((height, index) => (
+                <rect key={index} x={index * 4} y={(100 - height) / 2} width="2.7" height={height}
+                  rx="1.35" fill={index / waveform.levels.length < progress ? 'var(--internal-info)' : 'currentColor'} />
+              ))}
+            </svg>
             <input
               className="pl-audio-test__seek"
               type="range"
+              disabled={previewError}
+              aria-valuetext={formatTime(currentTime)}
               min="0"
-              max={duration || 0}
+              max={duration}
               step="0.1"
-              value={Math.min(currentTime, duration || 0)}
+              value={Math.min(currentTime, duration)}
               onChange={(event) => {
                 const next = Number(event.target.value);
                 if (audioRef.current) audioRef.current.currentTime = next;
@@ -294,35 +302,40 @@ export default function AudioTestPage() {
               }}
               aria-label="Recording position"
             />
-            <div className="pl-audio-test__controls">
-              <button type="button" onClick={restart} aria-label="Restart recording" title="Restart">
-                <RotateCcw size={20} />
-              </button>
-              <button
-                className="pl-audio-test__play"
-                type="button"
-                onClick={togglePlayback}
-                aria-label={playing ? 'Pause recording' : 'Play recording'}
-              >
-                {playing ? <Pause size={26} /> : <Play size={26} />}
-              </button>
-              <div className="pl-audio-test__volume" title="Volume">
-                <Volume2 size={18} />
-                <input
-                  type="range"
-                  min="0"
-                  max="1"
-                  step="0.05"
-                  value={volume}
-                  onChange={(event) => setAudioVolume(Number(event.target.value))}
-                  aria-label="Volume"
-                />
-              </div>
+          </div>
+          <div className="pl-audio-test__timer">
+            <span>{formatTime(currentTime)}</span>
+            <span>{formatTime(duration)}</span>
+          </div>
+          <div className="pl-audio-test__controls">
+            <button type="button" onClick={restart} aria-label="Restart recording" title="Restart">
+              <RotateCcw size={20} />
+            </button>
+            <button
+              className="pl-audio-test__play"
+              type="button"
+              onClick={togglePlayback}
+              aria-label={playing ? 'Pause recording' : 'Play recording'}
+            >
+              {playing ? <Pause size={20} /> : <Play size={20} />}
+            </button>
+            <div className="pl-audio-test__volume" title="Volume">
+              <Volume2 size={18} />
+              <input
+                type="range"
+                min="0"
+                max="1"
+                step="0.05"
+                value={volume}
+                onChange={(event) => setAudioVolume(Number(event.target.value))}
+                aria-label="Volume"
+              />
             </div>
           </div>
           <audio
             ref={audioRef}
             src={recordingUrl}
+            onError={() => setPreviewError(true)}
             preload="metadata"
             onLoadedMetadata={(event) => setDuration(event.currentTarget.duration)}
             onDurationChange={(event) => setDuration(event.currentTarget.duration)}
@@ -331,90 +344,82 @@ export default function AudioTestPage() {
             onPause={() => setPlaying(false)}
             onEnded={() => setPlaying(false)}
           />
-        </section>
+          {previewError && <p role="alert">Unable to play the recording. Check the audio file and try again.</p>}
+        </Card>
 
-        <aside className="pl-audio-test__details">
-          <h3>Recording details</h3>
-          <dl>
-            <div><dt>File</dt><dd>{recordingName}</dd></div>
-            <div><dt>Duration</dt><dd>{formatTime(duration)}</dd></div>
-            <div><dt>Source</dt><dd>Uploaded for local test</dd></div>
-          </dl>
-          <div className="pl-audio-test__call">
-            <h3>Sequential phone calls</h3>
-            <label htmlFor="phone-numbers">Phone numbers, separated by commas</label>
-            <textarea
-              id="phone-numbers"
-              rows={8}
-              value={phoneNumbers}
-              onChange={(event) => setPhoneNumbers(event.target.value)}
-              placeholder="9876543210, +919876543211"
+        <Card className="pl-audio-test__call">
+          <h2><Phone size={17} /> Test calls</h2>
+          <label htmlFor="phone-numbers">Phone numbers <span>{numbers.length} {numbers.length === 1 ? 'recipient' : 'recipients'}</span></label>
+          <textarea
+            id="phone-numbers"
+            className="pl-input"
+            rows={3}
+            value={phoneNumbers}
+            onChange={(event) => setPhoneNumbers(event.target.value)}
+            placeholder="+91XXXXXXXXXX, +91XXXXXXXXXX"
+            disabled={batchRunning || Boolean(activeBatchId)}
+          />
+          <p>Separate numbers with commas. Include the country code if required.</p>
+          <label className="pl-audio-test__consent">
+            <input
+              type="checkbox"
+              checked={consentConfirmed}
+              onChange={(event) => setConsentConfirmed(event.target.checked)}
               disabled={batchRunning || Boolean(activeBatchId)}
             />
-            <p className="pl-audio-test__number-note">Numbers are sent as entered. No country code is added. Plivo may reject numbers that are not valid for your account.</p>
-            <label className="pl-audio-test__consent">
-              <input
-                type="checkbox"
-                checked={consentConfirmed}
-                onChange={(event) => setConsentConfirmed(event.target.checked)}
-                disabled={batchRunning || Boolean(activeBatchId)}
-              />
-              <span>I confirm every recipient explicitly consented to receive this prerecorded call.</span>
-            </label>
-            <button
-              type="button"
-              onClick={() => void startBatch()}
-              disabled={batchRunning || Boolean(activeBatchId) || !phoneNumbers.trim() || !consentConfirmed}
-            >
-              {batchRunning ? 'Calling one at a time...' : 'Start sequential calls'}
-            </button>
-            <p>No customer audio is recorded or transcribed. Calls advance after each final provider status.</p>
-            {batchMessage && <p role="status">{batchMessage}</p>}
-            {batchError && <p className="pl-audio-test__error" role="alert">{batchError}</p>}
-            {activeBatchId && !batchRunning && (
-              <button type="button" onClick={() => void runBatch(activeBatchId)}>Resume current batch</button>
-            )}
-          </div>
-        </aside>
+            <span>I confirm that each recipient explicitly agreed to receive this prerecorded call.</span>
+          </label>
+          {activeBatchId && !batchRunning ? (
+            <Button type="button" onClick={() => void runBatch(activeBatchId)}>Resume current batch</Button>
+          ) : (
+            <Button type="button" onClick={() => void startBatch()}
+              disabled={batchRunning || Boolean(activeBatchId) || !numbers.length || !consentConfirmed}>
+              {batchRunning ? 'Calling one at a time...' : 'Start test calls'}
+            </Button>
+          )}
+          <p>This test does not record or transcribe recipient audio.</p>
+          {batchMessage && <p role="status">{batchMessage}</p>}
+          {batchError && <p role="alert">{batchError}</p>}
+        </Card>
       </div>
-      <section className="pl-audio-test__history">
+      <Card className="pl-audio-test__history">
         <div className="pl-audio-test__history-heading">
           <div>
-            <h3>Call logs</h3>
-            <p>Provider status and event history are saved for each number.</p>
+            <h2><History size={18} /> Call history</h2>
+            <p>Review outcomes and events for each number.</p>
           </div>
           <div className="pl-audio-test__history-actions">
             {batchesQuery.data && batchesQuery.data.length > 0 && (
               <label>
                 <span>Batch</span>
-                <select
+                <Select
                   value={selectedBatchId ?? ''}
                   onChange={(event) => selectBatch(event.target.value)}
                 >
                   {batchesQuery.data.map((batch) => (
                     <option key={batch.id} value={batch.id}>
-                      {formatDateTime(batch.createdAt)} · {batch.totalCalls} numbers · {statusLabel(batch.status)}
+                      {formatDateTime(batch.createdAt)} · {batch.totalCalls} {batch.totalCalls === 1 ? 'number' : 'numbers'} · {statusLabel(batch.status)}
                     </option>
                   ))}
-                </select>
+                </Select>
               </label>
             )}
-            <button
-              className="pl-audio-test__export-button"
+            <Button
+              variant="secondary"
               type="button"
               onClick={() => void downloadBatchLogs()}
               disabled={!batchQuery.data?.calls.length || batchQuery.isLoading || exportingBatch}
             >
               <Download size={15} />
               {exportingBatch ? 'Preparing Excel...' : 'Download Excel'}
-            </button>
+            </Button>
           </div>
         </div>
         {exportError && <p className="pl-audio-test__error" role="alert">{exportError}</p>}
-        {batchesQuery.isLoading && <p>Loading saved batches...</p>}
+        {batchesQuery.isLoading && <SkeletonRows label="Loading saved batches" />}
         {batchesQuery.error && <p className="pl-audio-test__error" role="alert">{batchesQuery.error.message}</p>}
-        {!batchesQuery.isLoading && batchesQuery.data?.length === 0 && <p>No audio test calls yet.</p>}
-        {batchQuery.isLoading && <p>Loading call events...</p>}
+        {!batchesQuery.isLoading && batchesQuery.data?.length === 0 && <p className="pl-audio-test__empty">Your first batch of calls will appear here.</p>}
+        {batchQuery.isLoading && <SkeletonRows label="Loading call events" />}
         {batchQuery.error && <p className="pl-audio-test__error" role="alert">{batchQuery.error.message}</p>}
         {batchQuery.data && (
           <div className="pl-audio-test__table-wrap">
@@ -427,7 +432,7 @@ export default function AudioTestPage() {
                   <tr key={call.id}>
                     <td>{call.position + 1}</td>
                     <td>{call.phoneNumber}</td>
-                    <td><span className={`pl-audio-test__badge pl-audio-test__badge--${call.status.toLowerCase()}`}>{statusLabel(call.status)}</span></td>
+                    <td><StatusBadge value={call.status} /></td>
                     <td>{formatCallDuration(call.durationSeconds)}</td>
                     <td>
                       <ol>
@@ -446,7 +451,7 @@ export default function AudioTestPage() {
             </table>
           </div>
         )}
-      </section>
+      </Card>
     </InternalLayout>
   );
 }

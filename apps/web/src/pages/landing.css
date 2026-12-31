@@ -1,0 +1,138 @@
+.promise-home {
+  --blue: #0066cc;
+  color-scheme: light;
+  color: #1d1d1f;
+  background: white;
+  font: 17px/1.47 -apple-system, BlinkMacSystemFont, "Helvetica Neue", "Segoe UI", Arial, sans-serif;
+  letter-spacing: -.015em;
+  text-align: center;
+}
+.promise-home nav {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  background: rgb(255 255 255 / 90%);
+  backdrop-filter: saturate(180%) blur(20px);
+}
+.promise-home nav > div, .promise-home > footer {
+  display: flex;
+  align-items: center;
+  max-width: 1024px;
+  margin: auto;
+  padding: 0 22px;
+  min-height: 48px;
+  gap: clamp(16px, 4vw, 48px);
+  font-size: 13px;
+}
+.promise-home nav a:first-child, .promise-home footer span { margin-right: auto; }
+.promise-home nav a:hover, .promise-home footer a:hover { color: var(--blue); }
+.promise-home .brand-logo__mark { width: 28px; height: 28px; }
+.promise-home .brand-logo__name, .promise-home .brand-logo__name span { color: #1d1d1f; font-size: 18px; }
+.promise-home .brand-logo__tagline { display: none; }
+.promise-home section { padding: 76px 22px; scroll-margin-top: 48px; }
+.promise-home .promise-hero { background: #f5f5f7; padding: 64px 0 0; overflow: hidden; }
+.promise-home h1, .promise-home h2 {
+  font-size: clamp(36px, 5.4vw, 72px);
+  line-height: 1.07;
+  letter-spacing: -.05em;
+  font-weight: 600;
+  text-wrap: balance;
+}
+.promise-home h2 { font-size: clamp(32px, 4vw, 52px); }
+.promise-home section > p {
+  max-width: 620px;
+  margin: 12px auto 24px;
+  font-size: clamp(19px, 2vw, 26px);
+  line-height: 1.25;
+  text-wrap: balance;
+}
+.promise-actions, .promise-home .sample-player > div { display: flex; flex-wrap: wrap; justify-content: center; gap: 14px; }
+.promise-actions a, .promise-home .ghost-button {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 10px 22px;
+  border-radius: 99px;
+  border: 1px solid var(--blue);
+  color: var(--blue);
+  background: transparent;
+  font: inherit;
+  line-height: 1.2;
+}
+.promise-actions .promise-primary, .promise-actions a:hover, .promise-home .ghost-button:hover {
+  background: #0071e3;
+  border-color: #0071e3;
+  color: white;
+}
+.promise-actions .promise-primary:hover { background: var(--blue); }
+.call-art { position: relative; margin-top: 48px; height: 373px; }
+.call-art > svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.call-device {
+  position: relative;
+  margin: auto;
+  width: min(360px, 82vw);
+  height: 560px;
+  border: 8px solid #161719;
+  border-radius: 54px;
+  box-shadow: 0 0 0 2px #bbb, 0 0 0 4px #73777a, 0 22px 50px #17304930;
+  background: white;
+  padding: 14px 20px;
+}
+.call-device::before {
+  content: "";
+  display: block;
+  margin: 0 auto 20px;
+  width: 92px;
+  height: 26px;
+  border-radius: 30px;
+  background: #111;
+}
+.call-device svg { margin: 0 auto 6px; color: var(--blue); }
+.call-device small { display: block; color: #636368; }
+.call-device p {
+  width: fit-content;
+  max-width: 88%;
+  text-align: left;
+  border-radius: 18px;
+  padding: 10px 14px;
+  margin-top: 14px;
+  background: #eeeef0;
+  font-size: 15px;
+  line-height: 1.3;
+}
+.call-device p:last-child { background: #0071e3; color: white; margin-left: auto; }
+.promise-home .sample-player, .promise-home audio { max-width: 340px; margin: auto; }
+.promise-home .sample-player p { color: #595960; }
+.promise-home input { accent-color: var(--blue); }
+.promise-home #developer-api { background: #101012; color: #f5f5f7; --blue: #66b5ff; }
+.promise-home #developer-api .promise-primary:hover { background: #0066cc; }
+.promise-home figure {
+  margin: 40px auto 0;
+  max-width: 540px;
+  padding: 24px;
+  border-radius: 18px;
+  text-align: left;
+  background: #1d1d1f;
+  color: #99d4ff;
+  font: 15px/1.6 ui-monospace, monospace;
+}
+.promise-home pre { margin: 18px 0; color: white; overflow: auto; }
+.promise-home details { max-width: 760px; text-align: left; margin: auto; border-bottom: 1px solid #d2d2d7; }
+.promise-home details:first-of-type { margin-top: 30px; }
+.promise-home summary { cursor: pointer; font-size: 19px; font-weight: 600; padding: 20px 0; list-style: none; }
+.promise-home summary::after { content: "+"; float: right; color: #656569; }
+.promise-home details[open] summary::after { content: "-"; }
+.promise-home details p { margin-bottom: 18px; }
+.promise-home > footer { flex-wrap: wrap; gap: 18px; padding-block: 26px; color: #595960; border-top: 1px solid #ddd; }
+@media (max-width: 600px) {
+  .promise-home nav > div { padding: 0 12px; gap: 12px; font-size: 12px; }
+  .promise-home .brand-logo__name { display: none; }
+  .promise-home section { padding: 48px 18px; }
+  .promise-home .promise-hero { padding: 46px 0 0; }
+  .promise-home h1 { padding: 0 14px; }
+  .promise-actions a { font-size: 15px; padding: 10px 16px; }
+  .call-art { margin-top: 36px; height: 362px; }
+  .call-device { padding-inline: 14px; }
+  .call-device p { font-size: 14px; }
+  .promise-home figure { padding: 16px; font-size: 12px; }
+}

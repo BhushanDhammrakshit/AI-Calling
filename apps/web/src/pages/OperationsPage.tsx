@@ -205,15 +205,12 @@ export default function OperationsPage() {
   }
 
   const customers = customersQuery.data?.items ?? [];
+  const waitingForItems = followUpsQuery.isLoading || commitmentsQuery.isLoading;
   const todayFollowUps = (followUpsQuery.data ?? []).filter((item) => item.status === 'PENDING' && indiaDate(item.dueAt) === today).length;
   const canManage = !isViewer();
 
   return (
     <InternalLayout
-      active="operations"
-      eyebrow="Operate"
-      title="Follow-ups & promises"
-      description="One inbox for callbacks and payment commitments."
       actions={canManage ? <>
         <Button variant="secondary" type="button" onClick={() => setFollowUpOpen(true)}><CalendarDays size={15} /> Schedule follow-up</Button>
         <Button type="button" onClick={() => setCommitmentOpen(true)}><Plus size={15} /> Record promise</Button>
@@ -225,10 +222,10 @@ export default function OperationsPage() {
           value={activeTab}
           onChange={(value) => setActiveTab(value as InboxTab)}
           tabs={[
-            { value: 'today', label: 'Today', count: grouped.today.length },
-            { value: 'overdue', label: 'Overdue', count: grouped.overdue.length },
-            { value: 'upcoming', label: 'Upcoming', count: grouped.upcoming.length },
-            { value: 'done', label: 'Done', count: grouped.done.length },
+            { value: 'today', label: 'Today', count: waitingForItems ? undefined : grouped.today.length },
+            { value: 'overdue', label: 'Overdue', count: waitingForItems ? undefined : grouped.overdue.length },
+            { value: 'upcoming', label: 'Upcoming', count: waitingForItems ? undefined : grouped.upcoming.length },
+            { value: 'done', label: 'Done', count: waitingForItems ? undefined : grouped.done.length },
           ]}
         />
         <div className="pl-view-toggle" role="group" aria-label="Follow-up display">
@@ -237,17 +234,17 @@ export default function OperationsPage() {
         </div>
       </div>
 
-      {(followUpsQuery.isLoading || commitmentsQuery.isLoading) && <div className="pl-list-skeleton" role="status" aria-label="Loading follow-ups">{[1, 2, 3].map((item) => <Skeleton key={item} />)}</div>}
+      {waitingForItems && <div className="pl-list-skeleton" role="status" aria-label="Loading follow-ups">{[1, 2, 3].map((item) => <Skeleton key={item} />)}</div>}
       {(followUpsQuery.error || commitmentsQuery.error) && <div className="pl-error-banner" role="alert"><span>{followUpsQuery.error?.message ?? commitmentsQuery.error?.message}</span><button type="button" onClick={() => { void followUpsQuery.refetch(); void commitmentsQuery.refetch(); }}><RefreshCw size={14} /> Try again</button></div>}
       {customersQuery.error && <div className="pl-error-banner" role="alert"><span>{customersQuery.error.message}</span><button type="button" onClick={() => void customersQuery.refetch()}>Try again</button></div>}
-      {!followUpsQuery.isLoading && !commitmentsQuery.isLoading && !followUpsQuery.error && !commitmentsQuery.error && visibleItems.length === 0 && (
+      {!waitingForItems && !followUpsQuery.error && !commitmentsQuery.error && visibleItems.length === 0 && (
         <EmptyState
           title={activeTab === 'today' && todayFollowUps === 0 ? 'Nothing due today' : `No ${activeTab} items`}
           description={activeTab === 'today' ? 'New callbacks and due promises will appear here.' : `Items move into this list when they are ${activeTab}.`}
           action={activeTab !== 'done' ? <Button type="button" onClick={() => setFollowUpOpen(true)}>Schedule a follow-up</Button> : undefined}
         />
       )}
-      {!followUpsQuery.isLoading && !commitmentsQuery.isLoading && visibleItems.length > 0 && (
+      {!waitingForItems && visibleItems.length > 0 && (
         view === 'list' ? (
           <div className="pl-inbox-list">
             {visibleItems.map((item) => {

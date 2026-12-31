@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Bot, Clock3, Mic2, ShieldAlert } from 'lucide-react';
 import InternalLayout from '../components/InternalLayout';
-import { Button, Card, Input, Select, Skeleton, StatusBadge } from '../components/InternalUi';
+import { Button, Card, Input, Select, Skeleton } from '../components/InternalUi';
 import { apiRequest } from '../lib/api';
 import { apiGapPreviewEnabled, defaultAgentSettingsPreview } from '../lib/api-gap-preview';
 import type { AgentSettingsPreview } from '../lib/api-gap-preview';
@@ -70,8 +70,8 @@ export default function AgentPage() {
   }
 
   return (
-    <InternalLayout active="agent" eyebrow="Configure" title="Agent" description="Manage supported language preferences and review which calling controls are currently available.">
-      <div className="pl-api-callout"><ShieldAlert size={17} /><p><strong>{apiGapPreviewEnabled ? 'Development preview mode is enabled.' : 'Some agent settings are not connected yet.'}</strong> {apiGapPreviewEnabled ? 'The controls below use synthetic, session-only values and do not change tenant data.' : 'The current API supports workspace language preferences only. Voice, script, retry, calling-hour, escalation, and payment-extension settings are not persisted.'}</p></div>
+    <InternalLayout>
+      {apiGapPreviewEnabled && <div className="pl-api-callout"><ShieldAlert size={17} />Preview settings below the language form last only for this session.</div>}
       {profileQuery.isLoading && <div className="pl-settings-loading"><Skeleton /><Skeleton /><Skeleton /></div>}
       {profileQuery.error && <div className="pl-error-banner" role="alert"><span>{profileQuery.error.message}</span><button type="button" onClick={() => void profileQuery.refetch()}>Try again</button></div>}
       {form && <>
@@ -83,10 +83,10 @@ export default function AgentPage() {
               <label>Speech recognition language<Select value={form.sttLanguageCode} onChange={(event) => update('sttLanguageCode', event.target.value)}>{recognitionLanguages.map((language) => <option key={language.value} value={language.value}>{language.label}</option>)}</Select></label>
             </div>
             {message && <p className={`pl-settings-message${updateProfile.isError ? ' is-error' : ''}`} role="status">{message}</p>}
-            <footer className="pl-settings-footer"><Button type="submit" disabled={updateProfile.isPending}>{updateProfile.isPending ? 'Saving…' : 'Save language preferences'}</Button><StatusBadge value="SUPPORTED">Saved through profile API</StatusBadge></footer>
+            <footer className="pl-settings-footer"><Button type="submit" disabled={updateProfile.isPending}>{updateProfile.isPending ? 'Saving…' : 'Save language preferences'}</Button></footer>
           </Card>
         </form>
-        <div className="pl-settings-grid">
+        {apiGapPreviewEnabled && <div className="pl-settings-grid">
           <Card className="pl-settings-card">
             <header className="pl-detail-card__header"><span className="pl-settings-icon"><Bot size={17} /></span><div><h2>Voice and script</h2><p>{apiGapPreviewEnabled ? 'Preview these agent settings; they are not persisted.' : 'Voice and script settings are unavailable in the current API.'}</p></div></header>
             {apiGapPreviewEnabled ? (
@@ -116,7 +116,7 @@ export default function AgentPage() {
               </form>
             ) : <ul className="pl-settings-unavailable"><li>Calling hours and workspace timezone</li><li>Retry rules and maximum attempts</li><li>Payment extension limit</li><li>Escalation rules</li></ul>}
           </Card>
-        </div>
+        </div>}
       </>}
     </InternalLayout>
   );

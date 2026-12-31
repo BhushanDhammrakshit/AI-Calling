@@ -50,8 +50,7 @@ export default function CompliancePage() {
   }
 
   return (
-    <InternalLayout active="compliance" eyebrow="Configure" title="Compliance" description="Review consent and opt-out status recorded on customer profiles.">
-      <div className="pl-api-callout"><ShieldCheck size={17} /><p><strong>Review the current records carefully.</strong> Consent history, calling-window rules, recording controls, retention settings, and an audit log are not exposed by the current API.</p></div>
+    <InternalLayout>
       {query.isLoading && <div className="pl-settings-loading"><Skeleton /><Skeleton /><Skeleton /></div>}
       {query.error && <div className="pl-error-banner" role="alert"><span>{query.error.message}</span><button type="button" onClick={() => void query.refetch()}>Try again</button></div>}
       {query.data && <>
@@ -71,10 +70,10 @@ export default function CompliancePage() {
               {view === 'consent' && <><td><StatusBadge value={customer.consentStatus ?? 'UNVERIFIED'} /></td><td>{customer.consentSource ?? 'Not recorded'}</td><td>{customer.consentRecordedAt ? formatDateTime(customer.consentRecordedAt) : '—'}</td></>}
               <td>{customer.optedOutAt ? <><StatusBadge value="OPTED_OUT" /><small>{formatDateTime(customer.optedOutAt)}</small></> : <StatusBadge value="NOT_OPTED_OUT" />}</td>
             </tr>)}</tbody></table></div>}
-          <p className="pl-api-note">This is the first {query.data.pageSize} customer profiles returned by the API. Full consent history and pagination are not available here.</p>
+          <p className="pl-api-note">Showing up to {query.data.pageSize} matching customers. Counts and opt-outs cover only these records.</p>
         </Card>
         {apiGapPreviewEnabled && <div className="pl-api-callout"><ShieldCheck size={17} /><p><strong>Development preview data is enabled.</strong> The audit examples below are synthetic and are not tenant records or persisted.</p></div>}
-        <div className="pl-settings-grid pl-compliance-unavailable">
+        {apiGapPreviewEnabled && <div className="pl-settings-grid pl-compliance-unavailable">
           <Card className="pl-settings-card">
             <header className="pl-detail-card__header"><div><h2>Calling rules</h2><p>{apiGapPreviewEnabled ? 'Synthetic values for interface preview only.' : 'Unavailable until a compliance settings API is added.'}</p></div></header>
             {apiGapPreviewEnabled ? (
@@ -93,7 +92,7 @@ export default function CompliancePage() {
           <Card className="pl-settings-card"><header className="pl-detail-card__header"><div><h2>Audit log</h2><p>Changes and actor details are not provided by the current API.</p></div></header>
             {apiGapPreviewEnabled ? <ol className="pl-audit-preview">{auditEventPreview.map((event) => <li key={event.id}><div><strong>{event.action}</strong><span>{event.target}</span><small>{event.actor}</small></div><time>{formatDateTime(event.occurredAt)}</time></li>)}</ol> : <EmptyState title="No audit events available" description="A tenant-scoped audit-log endpoint is required to show who changed consent or workspace controls." />}
           </Card>
-        </div>
+        </div>}
       </>}
     </InternalLayout>
   );

@@ -1,3 +1,5 @@
+import { SkeletonRows, Tabs } from '../components/InternalUi';
+import { useSearchParams } from 'react-router-dom';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiRequest } from '../lib/api';
@@ -148,6 +150,8 @@ function wait(milliseconds: number): Promise<void> {
 
 export default function AiTestPage() {
   const queryClient = useQueryClient();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const showHistory = searchParams.get('view') === 'history';
   const [customerId, setCustomerId] = useState('');
   const [campaignId, setCampaignId] = useState('');
   const [knowledgeBase, setKnowledgeBase] = useState('');
@@ -189,6 +193,7 @@ export default function AiTestPage() {
   });
   const testCallsQuery = useQuery({
     queryKey: ['ai-test-calls'],
+    enabled: showHistory,
     queryFn: () => apiRequest<TestCallRecord[]>('/ai-test/calls'),
   });
   const campaignsQuery = useQuery({
@@ -632,7 +637,7 @@ export default function AiTestPage() {
     const transcript = transcriptRef.current;
     if (!transcript) return;
     transcript.scrollTo({ top: transcript.scrollHeight, behavior: 'smooth' });
-  }, [messages, callState]);
+  }, [messages, callState, showHistory]);
 
   useEffect(() => () => {
     sessionActiveRef.current = false;
@@ -649,17 +654,23 @@ export default function AiTestPage() {
   }, []);
 
   return (
-    <InternalLayout
-      active="ai-test"
-      theme="landing"
-      eyebrow="Realistic browser call simulation"
-      title="Test the AI call"
-      description="Use a campaign, speak naturally, interrupt the AI, and review the persisted call outcome."
-    >
-
+    <InternalLayout>
+      <Tabs
+        tabs={[
+          { value: 'studio', label: 'Live call studio' },
+          { value: 'history', label: 'Test call history' },
+        ]}
+        value={showHistory ? 'history' : 'studio'}
+        onChange={(view) => {
+          const next = new URLSearchParams(searchParams);
+          if (view === 'history') next.set('view', view);
+          else next.delete('view');
+          if (next.toString() !== searchParams.toString()) setSearchParams(next);
+        }}
+      />
+      {!showHistory ? (
         <div className="mt-6 grid gap-6 xl:grid-cols-[360px_minmax(0,1fr)]">
-          <div className="space-y-6">
-            <section className="ai-context-card">
+          <section className="ai-context-card flex flex-col">
               <h2 className="font-semibold text-slate-900">Call context</h2>
               <label className="mt-4 block text-sm font-medium text-slate-700">Customer
                 <select
@@ -708,9 +719,9 @@ export default function AiTestPage() {
                   <p className="mt-1 whitespace-pre-wrap">{selectedCampaign.script}</p>
                 </div>
               )}
-              <label className="mt-4 block text-sm font-medium text-slate-700">Knowledge base
+              <label className="mt-4 flex grow flex-col text-sm font-medium text-slate-700">Knowledge base
                 <textarea
-                  className="mt-1 min-h-28 w-full rounded-lg border border-slate-300 px-3 py-2"
+                  className="mt-1 min-h-28 w-full grow rounded-lg border border-slate-300 px-3 py-2"
                   maxLength={5000}
                   value={knowledgeBase}
                   onChange={(event) => {
@@ -743,8 +754,7 @@ export default function AiTestPage() {
                 />
                 Apply telephone-band audio filtering
               </label>
-            </section>
-          </div>
+          </section>
 
           <section className="voice-call-card" aria-live="polite">
             <div className="voice-call-card__header">
@@ -767,11 +777,11 @@ export default function AiTestPage() {
 
             <div className="voice-call-card__grid">
               <div className="voice-stage">
-                <div className="voice-stage__glow" />
                 <div
                   className={`voice-orb voice-orb--${callState}`}
                   aria-label={callStateLabels[callState]}
                 >
+                  <span className="voice-stage__glow" aria-hidden="true" />
                   <span className="voice-orb__ring voice-orb__ring--one" />
                   <span className="voice-orb__ring voice-orb__ring--two" />
                   <span className="voice-orb__surface">
@@ -879,11 +889,17 @@ export default function AiTestPage() {
             </div>
           </section>
         </div>
-
+      ) : (
         <section className="ai-history-card">
+          {isSessionActive && (
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+              <span role="status">Test call in progress · {callStateLabels[callState]}</span>
+              <button className="voice-end-button" type="button" onClick={stopSession}>End call</button>
+            </div>
+          )}
           <h2 className="font-semibold text-slate-900">Test call history</h2>
           <p className="mt-1 text-sm text-slate-500">Test calls stay here and are excluded from the production call history.</p>
-          {testCallsQuery.isLoading && <p className="mt-4 text-sm text-slate-500">Loading test calls...</p>}
+          {testCallsQuery.isLoading && <SkeletonRows label="Loading test calls" />}
           {testCallsQuery.error && <p role="alert" className="mt-4 text-sm text-red-700">{testCallsQuery.error.message}</p>}
           {!testCallsQuery.isLoading && testCallsQuery.data?.length === 0 && <p className="mt-4 text-sm text-slate-500">No test calls yet.</p>}
           {testCallsQuery.data && testCallsQuery.data.length > 0 && (
@@ -907,6 +923,7 @@ export default function AiTestPage() {
             </div>
           )}
         </section>
+      )}
     </InternalLayout>
   );
 }

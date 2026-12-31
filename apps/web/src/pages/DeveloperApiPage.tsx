@@ -1,8 +1,9 @@
+import { useConfirmation } from '../components/Confirmation';
 import { FormEvent, useState } from 'react';
 import { Check, Copy, KeyRound, Mic2, Plus, UploadCloud } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import InternalLayout from '../components/InternalLayout';
-import { Button, Card, StatCard, StatusPill } from '../components/InternalUi';
+import { Button, Card, StatCard, StatusPill, SkeletonRows } from '../components/InternalUi';
 import { apiRequest } from '../lib/api';
 import { formatDateTime } from '../lib/formatters';
 
@@ -82,6 +83,7 @@ function formatBytes(bytes: number) {
 }
 
 export default function DeveloperApiPage() {
+  const confirmAction = useConfirmation();
   const queryClient = useQueryClient();
   const [keyName, setKeyName] = useState('');
   const [createdKey, setCreatedKey] = useState<NewlyCreatedKey | null>(null);
@@ -129,7 +131,10 @@ export default function DeveloperApiPage() {
   }
 
   async function revokeKey(key: ApiKeyRecord) {
-    if (!window.confirm(`Revoke the API key “${key.name}”? Requests using it will stop working.`)) return;
+    if (!(await confirmAction({
+      kind: 'revoke', title: 'Revoke API key?', action: 'Revoke key',
+      message: `Requests using "${key.name}" will stop working immediately.`,
+    }))) return;
     setError('');
     try {
       await apiRequest(`/developer/api-keys/${encodeURIComponent(key.id)}/revoke`, { method: 'POST' });
@@ -187,20 +192,16 @@ export default function DeveloperApiPage() {
 
   return (
     <InternalLayout
-      active="developer-api"
-      eyebrow="Build with PromiseLine"
-      title="Calling API"
-      description="Manage credentials and audio, track API usage, and integrate call batches with your application."
     >
       {error && <p className="developer-api__notice developer-api__notice--error" role="alert">{error}</p>}
       {message && <p className="developer-api__notice developer-api__notice--success" role="status">{message}</p>}
       {usageQuery.error && <p className="developer-api__notice developer-api__notice--error" role="alert">{usageQuery.error.message}</p>}
 
       <div className="developer-api__metrics">
-        <StatCard label="API calls" value={usage?.calls ?? '—'} caption={`${usage?.batches ?? 0} batches submitted`} icon={<Mic2 size={17} />} />
-        <StatCard label="Completed calls" value={usage?.completedCalls ?? '—'} caption="Provider reported completed" />
-        <StatCard label="Unsuccessful" value={usage?.unsuccessfulCalls ?? '—'} caption="Failed, busy, cancelled, or no answer" />
-        <StatCard label="Call minutes" value={usage?.callMinutes ?? '—'} caption="Summed provider call duration" />
+        <StatCard loading={usageQuery.isLoading} label="API calls" value={usage?.calls ?? '—'} caption={usage ? `${usage.batches} batches submitted` : undefined} icon={<Mic2 size={17} />} />
+        <StatCard loading={usageQuery.isLoading} label="Completed calls" value={usage?.completedCalls ?? '—'} caption="Provider reported completed" />
+        <StatCard loading={usageQuery.isLoading} label="Unsuccessful" value={usage?.unsuccessfulCalls ?? '—'} caption="Failed, busy, cancelled, or no answer" />
+        <StatCard loading={usageQuery.isLoading} label="Call minutes" value={usage?.callMinutes ?? '—'} caption="Summed provider call duration" />
       </div>
 
       <div className="developer-api__columns">
@@ -232,7 +233,7 @@ export default function DeveloperApiPage() {
             </div>
           )}
 
-          {keysQuery.isLoading && <p className="developer-api__muted">Loading keys…</p>}
+          {keysQuery.isLoading && <SkeletonRows label="Loading keys" />}
           {keysQuery.error && <p className="developer-api__notice developer-api__notice--error">{keysQuery.error.message}</p>}
           <div className="developer-api__key-list">
             {(keysQuery.data ?? []).map((key) => (
@@ -272,7 +273,7 @@ export default function DeveloperApiPage() {
             </div>
           </form>
           <div className="developer-api__audio-list">
-            {audioQuery.isLoading && <p className="developer-api__muted">Loading audio…</p>}
+            {audioQuery.isLoading && <SkeletonRows label="Loading audio" />}
             {audioQuery.error && <p className="developer-api__notice developer-api__notice--error">{audioQuery.error.message}</p>}
             {(audioQuery.data ?? []).map((audio) => (
               <article className="developer-api__audio-row" key={audio.id}>

@@ -76,11 +76,11 @@ export default function TeamPage() {
   }
 
   return (
-    <InternalLayout active="team" eyebrow="Workspace" title="Team" description="Manage workspace access and share secure invitations.">
+    <InternalLayout>
       {isOwner && <div className="pl-team-actions"><p>Invite only the roles currently supported by this workspace: Business Manager and Business Agent.</p><Button type="button" onClick={() => { setInviteOpen(true); setMessage(''); }}><MailPlus size={15} /> Invite teammate</Button></div>}
       {message && !inviteOpen && <div className={`pl-toast-message${message.startsWith('Copy is') ? '' : ''}`} role="status">{message}<button type="button" aria-label="Dismiss message" onClick={() => setMessage('')}>×</button></div>}
       <Card className="pl-team-card">
-        <header className="pl-detail-card__header"><span className="pl-settings-icon"><Users size={17} /></span><div><h2>Workspace accounts</h2><p>{membersQuery.data?.length ?? 0} team members</p></div></header>
+        <header className="pl-detail-card__header"><span className="pl-settings-icon"><Users size={17} /></span><div><h2>Workspace accounts</h2><p>{membersQuery.isLoading ? <Skeleton className="w-24" /> : membersQuery.data && `${membersQuery.data.length} team members`}</p></div></header>
         {membersQuery.isLoading && <div className="pl-list-skeleton" role="status" aria-label="Loading team members">{[1, 2, 3].map((row) => <Skeleton key={row} />)}</div>}
         {membersQuery.error && <div className="pl-error-banner" role="alert"><span>{membersQuery.error.message}</span><button type="button" onClick={() => void membersQuery.refetch()}>Try again</button></div>}
         {membersQuery.data?.length === 0 && <EmptyState title="No team members found" description="Once teammates accept invitations, they will appear here." />}

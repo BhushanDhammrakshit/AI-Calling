@@ -1,3 +1,4 @@
+import { useConfirmation, campaignConfirmation } from '../components/Confirmation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams } from 'react-router-dom';
 import { ArrowLeft, Pause, Play, RefreshCw, Users } from 'lucide-react';
@@ -31,6 +32,7 @@ interface CampaignCall {
 }
 
 export default function CampaignDetailPage() {
+  const confirmAction = useConfirmation();
   const { campaignId = '' } = useParams();
   const queryClient = useQueryClient();
   const canManage = !isViewer();
@@ -68,14 +70,12 @@ export default function CampaignDetailPage() {
   });
 
   async function start() {
-    if (!window.confirm('Start this campaign now? This places real calls to customers with recorded consent.')) return;
-    await startCampaign.mutateAsync();
+    if (!campaign || !(await confirmAction(campaignConfirmation(campaign.name, campaign._count.calls)))) return;
+    startCampaign.mutate();
   }
 
   return (
     <InternalLayout
-      active="campaigns"
-      eyebrow="Campaign details"
       title={campaign?.name ?? 'Campaign'}
       actions={<Link className="internal-secondary-button pl-back-link" to="/campaigns"><ArrowLeft size={15} /> Campaigns</Link>}
     >
@@ -87,7 +87,7 @@ export default function CampaignDetailPage() {
           <section className="pl-campaign-detail-hero">
             <div className="pl-campaign-detail-hero__heading"><span><Users size={18} /></span><div><StatusBadge value={campaign.status} /><p>{campaign.language} · Created {new Intl.DateTimeFormat('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' }).format(new Date(campaign.createdAt))}</p></div></div>
             <div className="pl-campaign-detail-hero__actions">
-              {campaign.status === 'DRAFT' && canManage && <Button type="button" disabled={startCampaign.isPending} onClick={() => void start().catch(() => undefined)}><Play size={14} /> Start campaign</Button>}
+              {campaign.status === 'DRAFT' && canManage && <Button type="button" disabled={startCampaign.isPending} onClick={() => void start()}><Play size={14} /> Start campaign</Button>}
               <Button variant="secondary" type="button" disabled title="Pause and resume are not supported by the current API."><Pause size={14} /> Pause</Button>
             </div>
             {startCampaign.error && <p role="alert" className="pl-form-error">{startCampaign.error.message}</p>}
@@ -117,7 +117,7 @@ export default function CampaignDetailPage() {
                     <XAxis type="number" allowDecimals={false} />
                     <YAxis type="category" dataKey="name" width={95} tick={{ fontSize: 10 }} />
                     <Tooltip />
-                    <Bar dataKey="value" name="Calls" fill="#4a63f0" radius={[0, 4, 4, 0]} />
+                    <Bar dataKey="value" name="Calls" fill="var(--internal-accent)" radius={[0, 4, 4, 0]} />
                   </BarChart>
                 </ResponsiveContainer></div> : <p className="pl-campaign-detail__empty">Outcome data appears after a call conversation has been classified.</p>}
               </Card>

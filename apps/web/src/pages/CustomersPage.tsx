@@ -1,3 +1,4 @@
+import { useConfirmation } from '../components/Confirmation';
 import { FormEvent, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from 'react-router-dom';
@@ -160,8 +161,8 @@ function customerPayload(form: CustomerForm): CustomerPayload {
 function CustomerFormFields({ form, update }: { form: CustomerForm; update: <K extends keyof CustomerForm>(field: K, value: CustomerForm[K]) => void }) {
   return (
     <div className="pl-form-grid">
-      <label>Name <span aria-hidden="true">*</span><Input autoFocus maxLength={200} required value={form.customerName} onChange={(event) => update('customerName', event.target.value)} /></label>
-      <label>Mobile number <span aria-hidden="true">*</span><Input type="tel" maxLength={32} required value={form.mobileNumber} onChange={(event) => update('mobileNumber', event.target.value)} /></label>
+      <label><span>Name<span className="pl-required-mark" aria-hidden="true">&nbsp;*</span></span><Input autoFocus maxLength={200} required value={form.customerName} onChange={(event) => update('customerName', event.target.value)} /></label>
+      <label><span>Mobile number<span className="pl-required-mark" aria-hidden="true">&nbsp;*</span></span><Input type="tel" maxLength={32} required value={form.mobileNumber} onChange={(event) => update('mobileNumber', event.target.value)} /></label>
       <label>Email<Input type="email" maxLength={254} value={form.email} onChange={(event) => update('email', event.target.value)} /></label>
       <label>Preferred language<Select value={form.preferredLanguage} onChange={(event) => update('preferredLanguage', event.target.value)}>
         {['Hindi', 'Marathi', 'English', 'Gujarati', 'Tamil', 'Telugu', 'Kannada', 'Bengali'].map((language) => <option key={language}>{language}</option>)}
@@ -169,7 +170,7 @@ function CustomerFormFields({ form, update }: { form: CustomerForm; update: <K e
       <label>Consent status<Select value={form.consentStatus} onChange={(event) => update('consentStatus', event.target.value)}>
         <option value="UNVERIFIED">Not verified</option><option value="CONSENTED">Consent verified</option><option value="OPTED_OUT">Opted out</option>
       </Select></label>
-      {form.consentStatus === 'CONSENTED' && <label>Consent source <span aria-hidden="true">*</span><Input required maxLength={200} value={form.consentSource} onChange={(event) => update('consentSource', event.target.value)} placeholder="Signed form, website opt-in…" /></label>}
+      {form.consentStatus === 'CONSENTED' && <label><span>Consent source<span className="pl-required-mark" aria-hidden="true">&nbsp;*</span></span><Input required maxLength={200} value={form.consentSource} onChange={(event) => update('consentSource', event.target.value)} placeholder="Signed form, website opt-in…" /></label>}
       <label>Contract number<Input maxLength={100} value={form.contractNumber} onChange={(event) => update('contractNumber', event.target.value)} /></label>
       <label>Contract amount<Input type="number" min="0" step="0.01" value={form.contractAmount} onChange={(event) => update('contractAmount', event.target.value)} /></label>
       <label>Pending amount<Input type="number" min="0" step="0.01" value={form.pendingAmount} onChange={(event) => update('pendingAmount', event.target.value)} /></label>
@@ -262,6 +263,7 @@ function CustomerDetailDrawer({
 }
 
 export default function CustomersPage() {
+  const confirmAction = useConfirmation();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const [search, setSearch] = useState('');
@@ -462,7 +464,10 @@ export default function CustomersPage() {
       setMessage('Verified call consent is required before calling this customer.');
       return;
     }
-    if (!window.confirm(`Start an AI call to ${customer.customerName} at ${customer.mobileNumber}?`)) return;
+    if (!(await confirmAction({
+      kind: 'call', title: 'Start a call?', action: 'Start call',
+      message: `This will place a real AI call to ${customer.customerName} at ${customer.mobileNumber}.`,
+    }))) return;
     try {
       await startQuickCall.mutateAsync([customer]);
     } catch (caught) {
@@ -471,7 +476,10 @@ export default function CustomersPage() {
   }
 
   async function archiveSelected() {
-    if (!window.confirm(`Archive ${selectedIds.length} selected customer${selectedIds.length === 1 ? '' : 's'}?`)) return;
+    if (!(await confirmAction({
+      kind: 'archive', title: 'Archive customers?', action: 'Archive',
+      message: `This will archive ${selectedIds.length} selected customer${selectedIds.length === 1 ? '' : 's'}.`,
+    }))) return;
     try {
       await archiveCustomers.mutateAsync(selectedIds);
     } catch (caught) {
@@ -487,10 +495,6 @@ export default function CustomersPage() {
 
   return (
     <InternalLayout
-      active="customers"
-      eyebrow="Manage"
-      title="Customers"
-      description="Keep balances, consent, and next steps together."
       actions={<>
         <Button variant="secondary" type="button" onClick={() => { setImportOpen(true); setImportError(''); }}><FileUp size={15} /> Import CSV</Button>
         {canManage && <Button type="button" onClick={() => { setEditingCustomerId(null); setForm(initialForm); setFormOpen(true); }}><UserPlus size={15} /> Add customer</Button>}
@@ -498,9 +502,9 @@ export default function CustomersPage() {
     >
       {message && <div className={`pl-toast-message${message.includes('Unable') || message.includes('required') ? ' pl-toast-message--error' : ''}`} role="status">{message}<button type="button" onClick={() => setMessage('')} aria-label="Dismiss message"><X size={14} /></button></div>}
       <div className="pl-kpi-strip pl-customer-kpis">
-        <StatCard label="Customers" value={customerQuery.data?.total ?? <Skeleton className="pl-stat-skeleton" />} />
-        <StatCard label="Verified consent" value={pageCustomers.filter((customer) => customer.consentStatus === 'CONSENTED').length} caption="On this page" />
-        <StatCard label="Opted out" value={pageCustomers.filter((customer) => customer.consentStatus === 'OPTED_OUT').length} caption="On this page" tone="warning" />
+        <StatCard loading={customerQuery.isLoading} label="Customers" value={customerQuery.data?.total ?? '\u2014'} />
+        <StatCard loading={customerQuery.isLoading} label="Verified consent" value={pageCustomers.filter((customer) => customer.consentStatus === 'CONSENTED').length} caption="On this page" />
+        <StatCard loading={customerQuery.isLoading} label="Opted out" value={pageCustomers.filter((customer) => customer.consentStatus === 'OPTED_OUT').length} caption="On this page" tone="warning" />
       </div>
 
       <div className="pl-customer-toolbar">
@@ -525,8 +529,11 @@ export default function CustomersPage() {
             setCampaignLanguage(selectedCustomers[0]?.preferredLanguage || 'Hindi');
             setCampaignOpen(true);
           }}>Create campaign</Button>
-          <Button variant="secondary" type="button" disabled={startQuickCall.isPending || selectedCustomers.length !== selectedIds.length || selectedCustomers.some((customer) => customer.consentStatus !== 'CONSENTED' || Boolean(customer.optedOutAt))} title="All selected customers must have recorded consent and share a language." onClick={() => {
-            if (window.confirm(`Call ${selectedCustomers.length} selected customers now?`)) void startQuickCall.mutateAsync(selectedCustomers).catch((caught: unknown) => setMessage(caught instanceof Error ? caught.message : 'Unable to start calls'));
+          <Button variant="secondary" type="button" disabled={startQuickCall.isPending || selectedCustomers.length !== selectedIds.length || selectedCustomers.some((customer) => customer.consentStatus !== 'CONSENTED' || Boolean(customer.optedOutAt))} title="All selected customers must have recorded consent and share a language." onClick={async () => {
+            if (await confirmAction({
+              kind: 'call', title: 'Start calls?', action: 'Start calls',
+              message: `This will place real AI calls to ${selectedCustomers.length} selected customers.`,
+            })) void startQuickCall.mutateAsync(selectedCustomers).catch((caught: unknown) => setMessage(caught instanceof Error ? caught.message : 'Unable to start calls'));
           }}>Call now</Button>
           <Button variant="danger" type="button" disabled={archiveCustomers.isPending} onClick={() => void archiveSelected()}>Archive</Button>
         </div>
@@ -584,7 +591,7 @@ export default function CustomersPage() {
             <div className="pl-import-file"><FileUp size={15} /><strong>{importFileName}</strong><button type="button" onClick={() => { setImportContent(''); setImportPreview(null); }}>Replace file</button></div>
             <p className="pl-import-step">Map your CSV columns to customer fields</p>
             <div className="pl-import-mapping">{importFields.map(({ field, label, required }) => (
-              <label key={field}>{label}{required && <span aria-hidden="true"> *</span>}
+              <label key={field}><span>{label}{required && <span className="pl-required-mark" aria-hidden="true">&nbsp;*</span>}</span>
                 <Select aria-label={`Map ${label}`} value={importMapping[field] ?? ''} onChange={(event) => setImportMapping((current) => ({ ...current, [field]: event.target.value || undefined }))}>
                   <option value="">Skip column</option>{previewHeaders.map((header, index) => <option key={`${header}-${index}`} value={header}>{header || `Column ${index + 1}`}</option>)}
                 </Select>

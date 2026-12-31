@@ -5,6 +5,7 @@ import { BrowserRouter } from 'react-router-dom';
 import App from './App';
 import './styles.css';
 import './redesign.css';
+import './dropdowns.css';
 
 if (!document.querySelector('link[rel="canonical"]')) {
   const canonical = document.createElement('link');

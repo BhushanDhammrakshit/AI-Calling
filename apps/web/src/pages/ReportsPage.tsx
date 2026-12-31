@@ -1,3 +1,4 @@
+import { formatPaymentRate } from '../lib/payment-rate';
 import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Download, FileBarChart } from 'lucide-react';
@@ -89,7 +90,7 @@ export default function ReportsPage() {
   const error = callsQuery.error ?? paymentsQuery.error;
 
   return (
-    <InternalLayout active="reports" eyebrow="Manage" title="Reports" description="Review recovery performance, call outcomes, and campaign activity.">
+    <InternalLayout>
       <div className="pl-api-callout"><FileBarChart size={17} /><p><strong>Data range follows the existing analytics endpoints.</strong> Call charts cover the latest 30 days and payment totals cover six months. Call costs, arbitrary date ranges, and PDF/XLSX exports are not available.</p></div>
       {loading && <div className="pl-settings-loading"><Skeleton /><Skeleton /><Skeleton /></div>}
       {error && <div className="pl-error-banner" role="alert"><span>{error.message}</span><button type="button" onClick={() => { void callsQuery.refetch(); void paymentsQuery.refetch(); }}>Try again</button></div>}
@@ -97,7 +98,7 @@ export default function ReportsPage() {
         <div className="pl-kpi-strip pl-report-kpis">
           <StatCard label="Amount collected" value={formatMoney(paymentsQuery.data.paidAmount)} tone="success" />
           <StatCard label="Promised amount" value={formatMoney(paymentsQuery.data.pendingAmountCommitted)} tone="warning" />
-          <StatCard label="Promise kept rate" value={paymentsQuery.data.paidAmount + paymentsQuery.data.pendingAmountCommitted > 0 ? `${Math.round(paymentsQuery.data.paidAmount / (paymentsQuery.data.paidAmount + paymentsQuery.data.pendingAmountCommitted) * 100)}%` : '—'} />
+          <StatCard label="Paid share of resolved promises" value={formatPaymentRate(paymentsQuery.data.statusCounts)} />
           <StatCard label="Answer rate" value={`${callsQuery.data.answerRate}%`} />
         </div>
         <div className="pl-report-chart-grid">
@@ -105,7 +106,7 @@ export default function ReportsPage() {
             {callsQuery.data.daily.some((day) => day.calls > 0) ? <div className="pl-report-chart"><ResponsiveContainer width="100%" height={260}><LineChart data={callsQuery.data.daily} margin={{ left: 0, right: 14, top: 8, bottom: 0 }}><CartesianGrid strokeDasharray="3 3" stroke="var(--internal-border)" /><XAxis dataKey="date" tickFormatter={(date) => new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' }).format(new Date(`${date}T12:00:00Z`))} minTickGap={24} tick={{ fontSize: 9 }} /><YAxis allowDecimals={false} tick={{ fontSize: 9 }} /><Tooltip /><Legend /><Line type="monotone" dataKey="completed" name="Completed" stroke="#168653" strokeWidth={2} dot={false} /><Line type="monotone" dataKey="failed" name="No answer / failed" stroke="#c1393d" strokeWidth={2} dot={false} /></LineChart></ResponsiveContainer></div> : <EmptyState title="No calls in this period" description="Call analytics will appear after a campaign has placed calls." />}
           </Card>
           <Card className="pl-report-card"><header className="pl-detail-card__header"><div><h2>Conversation outcomes</h2><p>Sorted by count · latest 30 days</p></div></header>
-            {outcomeRows.length ? <div className="pl-report-chart"><ResponsiveContainer width="100%" height={Math.max(220, outcomeRows.length * 38)}><BarChart data={outcomeRows} layout="vertical" margin={{ left: 8, right: 12, top: 5, bottom: 5 }}><CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="var(--internal-border)" /><XAxis type="number" allowDecimals={false} tick={{ fontSize: 9 }} /><YAxis type="category" dataKey="name" width={112} tick={{ fontSize: 9 }} /><Tooltip /><Bar dataKey="value" name="Calls" fill="#4a63f0" radius={[0, 4, 4, 0]} /></BarChart></ResponsiveContainer></div> : <EmptyState title="No outcomes yet" description="Classified conversation outcomes appear here after completed calls." />}
+            {outcomeRows.length ? <div className="pl-report-chart"><ResponsiveContainer width="100%" height={Math.max(220, outcomeRows.length * 38)}><BarChart data={outcomeRows} layout="vertical" margin={{ left: 8, right: 12, top: 5, bottom: 5 }}><CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="var(--internal-border)" /><XAxis type="number" allowDecimals={false} tick={{ fontSize: 9 }} /><YAxis type="category" dataKey="name" width={112} tick={{ fontSize: 9 }} /><Tooltip /><Bar dataKey="value" name="Calls" fill="var(--internal-accent)" radius={[0, 4, 4, 0]} /></BarChart></ResponsiveContainer></div> : <EmptyState title="No outcomes yet" description="Classified conversation outcomes appear here after completed calls." />}
           </Card>
           <Card className="pl-report-card pl-report-campaigns"><header className="pl-detail-card__header"><div><h2>Campaign results</h2><p>Recent campaigns from the analytics service</p></div></header>
             {callsQuery.data.campaignPerformance.length ? <div className="pl-report-campaign-table"><table><thead><tr><th>Campaign</th><th>Status</th><th>Recipients</th><th>Completed</th><th>Success</th></tr></thead><tbody>{callsQuery.data.campaignPerformance.map((campaign) => <tr key={campaign.id}><td>{campaign.name}</td><td><StatusBadge value={campaign.status} /></td><td>{campaign.recipients}</td><td>{campaign.completedCalls}</td><td>{campaign.successRate}%</td></tr>)}</tbody></table></div> : <EmptyState title="No campaigns to report" description="Campaign results will be shown here once outreach begins." />}
