@@ -833,6 +833,9 @@ body {
 
 .transcript-card__messages {
   display: flex;
+  /* Let the call panel determine the height regardless of message count. */
+  contain: size;
+  scrollbar-gutter: stable;
   min-height: 0;
   flex: 1;
   flex-direction: column;

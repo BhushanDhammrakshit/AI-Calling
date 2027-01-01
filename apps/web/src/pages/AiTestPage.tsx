@@ -1,4 +1,4 @@
-import { SkeletonRows, Tabs } from '../components/InternalUi';
+import { Drawer, SkeletonRows, Tabs } from '../components/InternalUi';
 import { useSearchParams } from 'react-router-dom';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -23,6 +23,7 @@ interface Customer {
 
 interface TestCallRecord {
   id: string;
+  transcript: string | null;
   status: string;
   outcome: string | null;
   summary: string | null;
@@ -191,11 +192,13 @@ export default function AiTestPage() {
     queryKey: ['ai-test-customers'],
     queryFn: loadCustomers,
   });
+  const [selectedCallId, setSelectedCallId] = useState<string | null>(null);
   const testCallsQuery = useQuery({
     queryKey: ['ai-test-calls'],
     enabled: showHistory,
     queryFn: () => apiRequest<TestCallRecord[]>('/ai-test/calls'),
   });
+  const selectedCall = testCallsQuery.data?.find(call => call.id === selectedCallId);
   const campaignsQuery = useQuery({
     queryKey: ['ai-test-campaigns'],
     queryFn: () => apiRequest<Campaign[]>('/campaigns'),
@@ -910,8 +913,14 @@ export default function AiTestPage() {
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {testCallsQuery.data.map((call) => (
-                    <tr key={call.id}>
-                      <td className="px-3 py-3"><p className="font-medium text-slate-900">{call.customer.customerName}</p><p className="text-xs text-slate-500">{call.customer.mobileNumber}</p></td>
+                    <tr key={call.id} className="cursor-pointer hover:bg-blue-50/50" onClick={() => setSelectedCallId(call.id)}>
+                      <td className="px-3 py-3">
+                        <button type="button" className="font-medium text-blue-700 hover:underline" aria-haspopup="dialog"
+                          aria-label={`View conversation with ${call.customer.customerName} on ${formatDateTime(call.createdAt)}`}>
+                          {call.customer.customerName}
+                        </button>
+                        <p className="text-xs text-slate-500">{call.customer.mobileNumber}</p>
+                      </td>
                       <td className="px-3 py-3">{call.campaign?.name ?? 'Default payment reminder'}</td>
                       <td className="px-3 py-3">{call.status.replaceAll('_', ' ')}</td>
                       <td className="px-3 py-3">{call.outcome?.replaceAll('_', ' ') ?? '—'}</td>
@@ -922,6 +931,28 @@ export default function AiTestPage() {
               </table>
             </div>
           )}
+          <Drawer open={!!selectedCall} title="Test call conversation" onClose={() => setSelectedCallId(null)}>
+            {selectedCall && (
+              <>
+                <h3 className="font-semibold">{selectedCall.customer.customerName}</h3>
+                <p className="mb-5 text-sm">{formatDateTime(selectedCall.createdAt)}</p>
+                <div className="flex flex-col gap-4">
+                  {selectedCall.transcript?.trim() ? selectedCall.transcript.trim().split(/\r?\n(?=AI:|Customer:)/).map((turn, index) => {
+                    const customer = turn.startsWith('Customer:');
+                    const speaker = customer ? 'Customer' : turn.startsWith('AI:') ? 'AI' : 'Transcript';
+                    return (
+                      <div key={index} className={`transcript-message transcript-message--${customer ? 'user' : 'assistant'}`}>
+                        <div className="transcript-message__bubble">
+                          <strong className="text-xs">{speaker}</strong>
+                          <p className="whitespace-pre-wrap">{turn.replace(/^(AI|Customer):\s*/, '')}</p>
+                        </div>
+                      </div>
+                    );
+                  }) : <p className="text-sm">No conversation was recorded for this call.</p>}
+                </div>
+              </>
+            )}
+          </Drawer>
         </section>
       )}
     </InternalLayout>
