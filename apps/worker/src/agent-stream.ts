@@ -20,6 +20,7 @@ import type { AgentCallContext } from './call-worker';
 import { finalizeCallOutcome } from './call-outcomes';
 import {
   advanceUnproductiveTurns,
+  VoiceHistory,
   BargeInDetector,
   buildCallOpeningSegments,
   buildPaymentCallDateContext,
@@ -1527,6 +1528,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
       let vadSpeechStartedAt = 0;
       let vadSpeechEndedAt = 0;
       let identityConfirmed = false;
+      let identityQuestionStartedAt = Number.POSITIVE_INFINITY;
       let identityQuestionEndedAt = Number.POSITIVE_INFINITY;
       let processDeferredTranscript = () => {};
       let pendingTranscriptConfidence: number | undefined;
@@ -1540,7 +1542,8 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         timestamp: string;
         speechDurationMs?: number;
       } | undefined;
-      const conversationMessages: Array<{ role: 'user' | 'assistant'; content: string }> = [];
+      const history = new VoiceHistory();
+      const conversationMessages = history.modelMessages;
       let finalizePromise: Promise<void> | null = null;
       const audioQueue: Array<{ wavAudio: string; pcmAudio: string }> = [];
       const audioDump: Buffer[] = [];
@@ -1755,7 +1758,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
             auditStarted = true;
             await writeAudit();
           }
-          conversationMessages.push({ role: 'assistant', content: response.speech_text });
+          history.recordAssistant(response.speech_text);
           previousIntent = response.intent;
           aiSpeaking = true;
           aiReplyActive = true;
@@ -1766,7 +1769,9 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
             dialogueStage: audit.dialogueStage,
             audioSource: preparedAudio ? 'prepared' : 'live_tts',
           });
+          const askingIdentity = !identityConfirmed && response.speech_text === openingMessages(context).identity;
           const onFirstAudioSent = () => {
+            if (askingIdentity) identityQuestionStartedAt = Math.min(identityQuestionStartedAt, Date.now());
             logStreamTiming(isGreeting ? 'call_greeting_first_audio_sent' : 'voice_reply_first_audio_sent', {
               dialogueStage: audit.dialogueStage,
               audioSource: preparedAudio ? 'prepared' : 'live_tts',
@@ -1813,7 +1818,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
             }
             if (!audioSent) return;
             await waitForPlaybackCheckpoint(armSilenceAfterPlayback);
-            if (!identityConfirmed && response.speech_text === openingMessages(context).identity) {
+            if (askingIdentity) {
               identityQuestionEndedAt = Date.now();
             }
             logStreamTiming('voice_reply_audio_playback_completed', {
@@ -2288,10 +2293,12 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
         const request = contactRequest(text);
         const wrongPerson = isWrongRecipientResponse(text)
           || (!identityConfirmed && /^(?:no|नाही|नाय|नहीं|ના|இல்லை|కాదు|ಇಲ್ಲ|না)[.!। ]*$/iu.test(normalizedText));
-        const confirmedNow = !identityConfirmed && transcriptTimestamp >= identityQuestionEndedAt
-          && confirmsIdentity(text);
+        const confirmedNow = !identityConfirmed && transcriptTimestamp >= identityQuestionStartedAt
+          && confirmsIdentity(text, context.customerName, transcriptTimestamp >= identityQuestionEndedAt);
         const needsIdentity = !identityConfirmed && !confirmedNow && !wrongPerson && !request;
-        if (!isTranscriptAcceptable(text, confidence, languageCode) || needsIdentity) {
+        const accepted = isTranscriptAcceptable(text, confidence, languageCode) && !needsIdentity;
+        history.recordCustomer(text, accepted);
+        if (!accepted) {
           console.info(JSON.stringify({
             event: 'voice_stt_filtered',
             callId,
@@ -2370,7 +2377,6 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           }
           requiresFollowup = false;
           followUpReason = null;
-          conversationMessages.push({ role: 'user', content: customerText });
           const response: StructuredAiResponse = {
             speech_text: optOutFarewell(context.language),
             intent: 'UNCLEAR_RESPONSE',
@@ -2411,7 +2417,6 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
           return;
         }
 
-        conversationMessages.push({ role: 'user', content: customerText });
         turnLocked = true;
         let prepared: StructuredAiResponse | undefined;
         let audio: Buffer | undefined;
@@ -2634,7 +2639,7 @@ export function startAgentStreamServer(redis: IORedis, prisma: PrismaClient): We
               callId,
               tenantId: context.tenantId,
               customerId: context.customerId,
-              messages: conversationMessages,
+              messages: history.transcript,
               fallbackOutcome,
               workflowOutcome: {
                 conversationStage: currentStage,

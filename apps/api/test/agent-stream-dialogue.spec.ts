@@ -11,6 +11,7 @@ import {
 } from '../../worker/src/agent-stream';
 import {
   advanceUnproductiveTurns,
+  VoiceHistory,
   BargeInDetector,
   buildCallOpeningSegments,
   buildCallOpeningText,
@@ -399,10 +400,38 @@ describe('Payment promise parsing and turn limits', () => {
     },
   );
 
+  it('keeps unconfirmed speech in transcript order without using it as model input', () => {
+    const history = new VoiceHistory();
+    history.recordAssistant('भूषणजी बोलत आहात का?');
+    history.recordCustomer('हो, भूषण बोलत आहे', false);
+    history.recordAssistant('भूषणजी बोलत आहात का?');
+    history.recordCustomer('हो', true);
+    expect(history.transcript.map(message => message.role)).toEqual(['assistant', 'user', 'assistant', 'user']);
+    expect(history.transcript[1].content).toBe('हो, भूषण बोलत आहे');
+    expect(history.modelMessages.filter(message => message.role === 'user')).toEqual([{ role: 'user', content: 'हो' }]);
+  });
+
   it('requires an affirmative identity answer', () => {
     for (const answer of ['हो.', 'हो, मी बोलतोय', 'Yes, speaking']) expect(confirmsIdentity(answer)).toBe(true);
     for (const answer of ['', 'Hello', 'नाही', 'हो, पण मी त्याचा भाऊ आहे', 'Who is calling?']) {
       expect(confirmsIdentity(answer)).toBe(false);
+    }
+  });
+
+  it.each([
+    'हो, भूषण बोलत आहे.', 'हो मी भुषण बोलतोय', 'भूषणजी बोलत आहे',
+    'हो, Bhushan बोलत आहे', 'ho, bhushan bolat ahe', 'Bhushan speaking',
+    'हो, भूषण जी बोलत आहे', 'हो, भूषण पाटील बोलत आहे',
+  ])('matches an explicit self-introduction even during the greeting: %s', (text) => {
+    expect(confirmsIdentity(text, 'Bhushan Patil', false)).toBe(true);
+  });
+
+  it('keeps generic replies, other names and relatives from confirming an interrupted greeting', () => {
+    expect(confirmsIdentity('हो', 'Bhushan', false)).toBe(false);
+    expect(confirmsIdentity('हो', 'Bhushan', true)).toBe(true);
+    expect(confirmsIdentity('हो, पूजा बोलतेय', 'Puja', false)).toBe(true);
+    for (const text of ['हो, राहुल बोलत आहे', 'मी भूषणचा भाऊ बोलत आहे', 'भूषणजी बोलत आहात का?', 'हो, भूषण नाही']) {
+      expect(confirmsIdentity(text, 'Bhushan')).toBe(false);
     }
   });
 

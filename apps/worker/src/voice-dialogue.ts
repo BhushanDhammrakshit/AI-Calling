@@ -374,8 +374,49 @@ export async function finishCallAfterSpeech(
   }
 }
 
-export function confirmsIdentity(text: string): boolean {
-  const answer = text.trim().toLowerCase().replace(/[,.!?।]+/gu, ' ').trim().replace(/\s+/g, ' ');
+// Compare a Devanagari transcript with a Latin-script customer record.
+// Keep same-script comparisons exact and reject unsupported spellings.
+const consonants: Record<string, string> = {
+  क: 'k', ख: 'kh', ग: 'g', घ: 'gh', च: 'ch', छ: 'chh', ज: 'j', झ: 'jh',
+  ट: 't', ठ: 'th', ड: 'd', ढ: 'dh', ण: 'n', त: 't', थ: 'th', द: 'd', ध: 'dh',
+  न: 'n', प: 'p', फ: 'ph', ब: 'b', भ: 'bh', म: 'm', य: 'y', र: 'r', ल: 'l',
+  व: 'v', श: 'sh', ष: 'sh', स: 's', ह: 'h', ळ: 'l',
+};
+const vowels: Record<string, string> = {
+  'ा': 'a', 'ि': 'i', 'ी': 'i', 'ु': 'u', 'ू': 'u', 'े': 'e', 'ै': 'ai',
+  'ो': 'o', 'ौ': 'au', '्': '', 'ं': 'n', अ: 'a', आ: 'a', इ: 'i', ई: 'i',
+  उ: 'u', ऊ: 'u', ए: 'e', ऐ: 'ai', ओ: 'o', औ: 'au',
+};
+
+function matchesCustomerName(spoken: string, expected: string): boolean {
+  if (spoken === expected) return true;
+  const [latin, devanagari] = /^[a-z]+$/.test(spoken) ? [spoken, expected] : [expected, spoken];
+  if (!/^[a-z]+$/.test(latin) || !/^\p{Script=Devanagari}+$/u.test(devanagari)) return false;
+  let roman = '';
+  for (let i = 0; i < devanagari.length; i++) {
+    const letter = devanagari[i];
+    if (consonants[letter]) {
+      roman += consonants[letter];
+      if (consonants[devanagari[i + 1]]) roman += 'a';
+    } else if (letter in vowels) {
+      roman += vowels[letter];
+    } else return false;
+  }
+  return roman === latin;
+}
+
+export function confirmsIdentity(text: string, customerName = '', allowShortAnswer = true): boolean {
+  const answer = text.normalize('NFC').toLowerCase().replace(/[,.!?।]+/gu, ' ').trim().replace(/\s+/g, ' ');
+  const named = answer.match(/^(?:(?:हो|होय|ho|hoy|yes) )?(?:(?:मी|mi|me) )?([\p{L}\p{M} ]+?) (?:बोलत (?:आहे|आहे मी)|बोलतोय|बोलतेय|बोलतो आहे|बोलते आहे|bolat (?:ahe|aahe)|boltoy|boltey|speaking)$/u);
+  if (named && customerName.trim()) {
+    const expected = customerName.normalize('NFC').trim().toLowerCase().split(/\s+/);
+    const spoken = named[1].replace(/ (?:जी|ji)$/u, '');
+    const names = spoken.split(' ');
+    if ((names.length === 1 || names.length === expected.length)
+      && names.every((name, i) => matchesCustomerName(name, expected[i])
+        || matchesCustomerName(name.replace(/(?:जी|ji)$/u, ''), expected[i]))) return true;
+  }
+  if (!allowShortAnswer) return false;
   return /^(?:yes|yes speaking|speaking|yes that'?s me|this is me|हो|होय|हो मीच|मीच|(?:हो )?(?:मी )?बोलत (?:आहे|आहे मी)|(?:हो )?(?:मी )?बोलतोय|(?:हो )?(?:मी )?बोलतेय|हाँ|हां|जी हाँ|जी हां|હા|ஆம்|ஆமாம்|అవును|ಹೌದು|হ্যাঁ)$/u.test(answer);
 }
 
@@ -395,4 +436,29 @@ export function silenceReminder(language: string): string {
     Bengali: 'হ্যালো, আমার কথা শুনতে পাচ্ছেন?',
   };
   return messages[language] ?? 'Hello, can you hear me?';
+}
+
+interface VoiceMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+export class VoiceHistory {
+  readonly transcript: VoiceMessage[] = [];
+  readonly modelMessages: VoiceMessage[] = [];
+
+  recordAssistant(content: string): void {
+    const message = { role: 'assistant' as const, content };
+    this.transcript.push(message);
+    this.modelMessages.push(message);
+  }
+
+  recordCustomer(text: string, accepted: boolean): void {
+    const content = text.replace(/\s+/g, ' ').trim().slice(0, 1000);
+    if (!content) return;
+    const message = { role: 'user' as const, content };
+    this.transcript.push(message);
+    // A clarification attempt belongs in the transcript, but is not a verified answer.
+    if (accepted) this.modelMessages.push(message);
+  }
 }
