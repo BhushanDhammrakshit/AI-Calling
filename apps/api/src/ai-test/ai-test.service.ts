@@ -159,14 +159,14 @@ function pick(language: string, table: Record<string, string>): string {
 function greeting(language: string, businessName: string, customerName: string): string {
   const firstName = customerName.split(/\s+/)[0];
   return pick(language, {
-    Hindi: `नमस्कार ${firstName} जी, मैं ${businessName} की ओर से बोल रहा हूं।`,
-    Marathi: `नमस्कार ${firstName}जी, मी ${businessName} मधून बोलत आहे.`,
-    English: `Hello ${firstName}, I'm calling from ${businessName}.`,
-    Gujarati: `નમસ્તે ${firstName}જી, હું ${businessName} તરફથી બોલું છું.`,
-    Tamil: `வணக்கம் ${firstName}, நான் ${businessName} நிறுவனத்திலிருந்து பேசுகிறேன்.`,
-    Telugu: `నమస్కారం ${firstName} గారు, నేను ${businessName} నుండి మాట్లాడుతున్నాను.`,
-    Kannada: `ನಮಸ್ಕಾರ ${firstName} ಅವರೇ, ನಾನು ${businessName} ನಿಂದ ಮಾತನಾಡುತ್ತಿದ್ದೇನೆ.`,
-    Bengali: `নমস্কার ${firstName}জী, আমি ${businessName} থেকে বলছি।`,
+    Hindi: `नमस्कार ${firstName} जी, मैं दिव्या, ${businessName} की ओर से बोल रही हूँ।`,
+    Marathi: `नमस्कार ${firstName}जी, मी दिव्या, ${businessName}च्या वतीने बोलत आहे.`,
+    English: `Hello ${firstName}, this is Divya calling on behalf of ${businessName}.`,
+    Gujarati: `નમસ્તે ${firstName}જી, હું દિવ્યા, ${businessName} તરફથી બોલું છું.`,
+    Tamil: `வணக்கம் ${firstName}, நான் திவ்யா, ${businessName} சார்பாக பேசுகிறேன்.`,
+    Telugu: `నమస్కారం ${firstName} గారు, నేను దివ్య, ${businessName} తరఫున మాట్లాడుతున్నాను.`,
+    Kannada: `ನಮಸ್ಕಾರ ${firstName} ಅವರೇ, ನಾನು ದಿವ್ಯಾ, ${businessName} ಪರವಾಗಿ ಮಾತನಾಡುತ್ತಿದ್ದೇನೆ.`,
+    Bengali: `নমস্কার ${firstName}জী, আমি দিব্যা, ${businessName} এর পক্ষ থেকে বলছি।`,
   });
 }
 
@@ -280,8 +280,8 @@ function clarifyPrompt(language: string): string {
 
 function optOutFarewell(language: string): string {
   return pick(language, {
-    Hindi: 'ठीक है। मैं दर्ज करूंगा कि आप आगे कॉल नहीं चाहते। धन्यवाद।',
-    Marathi: 'ठीक आहे. तुम्हाला पुढे कॉल नको आहेत हे मी नोंदवतो. धन्यवाद.',
+    Hindi: 'ठीक है। मैं दर्ज करूँगी कि आप आगे कॉल नहीं चाहते। धन्यवाद।',
+    Marathi: 'ठीक आहे. तुम्हाला पुढे कॉल नको आहेत हे मी नोंदवते. धन्यवाद.',
     Gujarati: 'બરાબર. તમને આગળથી કૉલ ન જોઈએ તે હું નોંધું છું. આભાર.',
     Tamil: 'சரி. இனி அழைப்புகள் வேண்டாம் என்பதை பதிவு செய்கிறேன். நன்றி.',
     Telugu: 'సరే. ఇకపై కాల్స్ వద్దని నమోదు చేస్తాను. ధన్యవాదాలు.',
@@ -474,7 +474,7 @@ export function buildSystemPrompt(params: {
   };
 
   return [
-    `You are a polite, professional voice calling agent for "${businessName}".`,
+    `You are Divya (दिव्या), a female AI voice assistant. Use feminine forms for yourself. Introduce yourself by name on behalf of "${businessName}".`,
     'Your job on this call is to remind the customer about a pending payment, agree on a date by which they will pay it, listen to any reason they give for a delay, answer anything else they ask, and gather any information you still need from them.',
     `Speak only in ${language}. Keep every reply short and natural, as if spoken aloud on a phone call — 1 to 2 sentences.`,
     'Ask only one question at a time. Never ask two different things in the same reply.',

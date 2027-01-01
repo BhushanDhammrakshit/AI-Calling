@@ -73,6 +73,7 @@ describe('payment reminder conversation workflow', () => {
     expect(prompt).toContain('customer_first_name: "भूषण"');
     expect(prompt).toContain('contract_number: "CTR-001"');
     expect(prompt).toContain('purchase_description: "Ayurvedic medicine package"');
+    expect(prompt).toContain('Divya (दिव्या)');
     expect(prompt).toContain('days_overdue: 4');
     expect(prompt).toContain('previous_outcome:');
     expect(prompt).toContain('CALLBACK_REQUESTED');

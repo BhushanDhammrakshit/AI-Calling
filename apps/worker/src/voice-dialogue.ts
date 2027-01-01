@@ -1,33 +1,7 @@
 export const MAX_UNPRODUCTIVE_TURNS = 3;
 export const TRANSCRIPT_DEBOUNCE_MS = 800;
 export const GREETING_RESPONSE_PAUSE_MS = 1500;
-export const BARGE_IN_THRESHOLD_MS = 2500;
-
-export class InterruptedSpeechTracker {
-  private speechStartedDuringAi = false;
-  private ignoreTranscript = false;
-
-  onSpeechStarted(aiSpeaking: boolean): void {
-    this.speechStartedDuringAi = aiSpeaking;
-    this.ignoreTranscript = false;
-  }
-
-  onSpeechEnded(speechDurationMs: number): boolean {
-    const briefInterruption = this.speechStartedDuringAi
-      && speechDurationMs < BARGE_IN_THRESHOLD_MS;
-    this.speechStartedDuringAi = false;
-    this.ignoreTranscript = briefInterruption;
-    return briefInterruption;
-  }
-
-  shouldDeferTranscript(): boolean {
-    return this.speechStartedDuringAi;
-  }
-
-  shouldIgnoreTranscript(): boolean {
-    return this.ignoreTranscript;
-  }
-}
+export const BARGE_IN_THRESHOLD_MS = 400;
 
 export class SilenceRetryTracker {
   private reminderSent = false;
@@ -295,7 +269,7 @@ const supportedSttLanguages = new Set([
   'te-IN', 'ur-IN',
 ]);
 
-const shortValidAnswers = /^(?:ok|okay|yes|yeah|yep|no|speaking|correct|हो|होय|हां|हाँ|नाही|नाय|બરાબર|ஆம்|అవును|ಹೌದು|হ্যাঁ)$/i;
+const shortValidAnswers = /^(?:ok|okay|yes|yeah|yep|no|speaking|correct|उद्या|आज|हो|होय|हां|हाँ|नाही|नाय|હા|ના|नहीं|બરાબર|ஆம்|இல்லை|కాదు|ಇಲ್ಲ|না|అవును|ಹೌದು|হ্যাঁ)$/i;
 
 export interface CallOpeningContext {
   customerName: string;
@@ -314,14 +288,14 @@ export function buildCallOpeningSegments(context: CallOpeningContext): CallOpeni
   const firstName = context.customerName.trim().split(/\s+/)[0] || 'there';
   const amount = context.pendingAmount;
   const openings: Record<string, string> = {
-    English: `Hello ${firstName}, this is ${context.businessName} calling.`,
-    Hindi: `नमस्ते ${firstName} जी, मैं ${context.businessName} से बोल रहा हूँ।`,
-    Marathi: `नमस्कार ${firstName}जी, मी ${context.businessName} मधून बोलत आहे.`,
-    Gujarati: `નમસ્તે ${firstName}જી, હું ${context.businessName}થી બોલું છું.`,
-    Tamil: `வணக்கம் ${firstName}, நான் ${context.businessName}-இலிருந்து பேசுகிறேன்.`,
-    Telugu: `నమస్కారం ${firstName}, నేను ${context.businessName} నుండి మాట్లాడుతున్నాను.`,
-    Kannada: `ನಮಸ್ಕಾರ ${firstName}, ನಾನು ${context.businessName}ನಿಂದ ಮಾತನಾಡುತ್ತಿದ್ದೇನೆ.`,
-    Bengali: `নমস্কার ${firstName}, আমি ${context.businessName} থেকে বলছি।`,
+    English: `Hello, this is Divya calling on behalf of ${context.businessName}. Am I speaking with ${firstName}?`,
+    Hindi: `नमस्ते, मैं दिव्या, ${context.businessName} की ओर से बोल रही हूँ। क्या मेरी बात ${firstName} जी से हो रही है?`,
+    Marathi: `नमस्कार, मी दिव्या, ${context.businessName}च्या वतीने बोलत आहे. ${firstName}जी बोलत आहात का?`,
+    Gujarati: `નમસ્તે, હું દિવ્યા, ${context.businessName} વતી બોલું છું. શું તમે ${firstName}જી બોલો છો?`,
+    Tamil: `வணக்கம், நான் திவ்யா, ${context.businessName} சார்பாக பேசுகிறேன். நீங்கள் ${firstName} தானா?`,
+    Telugu: `నమస్కారం, నేను దివ్య, ${context.businessName} తరఫున మాట్లాడుతున్నాను. మీరు ${firstName} గారేనా?`,
+    Kannada: `ನಮಸ್ಕಾರ, ನಾನು ದಿವ್ಯಾ, ${context.businessName} ಪರವಾಗಿ ಮಾತನಾಡುತ್ತಿದ್ದೇನೆ. ನೀವು ${firstName} ಅವರೇನಾ?`,
+    Bengali: `নমস্কার, আমি দিব্যা, ${context.businessName} এর পক্ষ থেকে বলছি। আপনি কি ${firstName} বলছেন?`,
   };
   const amountSentences: Record<string, string> = {
     English: amount ? `Your pending balance is ${amount} rupees.` : '',
@@ -357,8 +331,7 @@ export function buildCallOpeningSegments(context: CallOpeningContext): CallOpeni
 }
 
 export function buildCallOpeningText(context: CallOpeningContext): string {
-  const segments = buildCallOpeningSegments(context);
-  return [segments.identity, segments.followUp].filter(Boolean).join(' ');
+  return buildCallOpeningSegments(context).identity;
 }
 
 export function isTranscriptAcceptable(
@@ -372,7 +345,7 @@ export function isTranscriptAcceptable(
     return false;
   }
   return normalized.replace(/[^\p{L}\p{N}]/gu, '').length >= 3
-    || shortValidAnswers.test(normalized);
+    || shortValidAnswers.test(normalized.replace(/[.!?।]+$/u, ''));
 }
 
 export function isWrongRecipientResponse(text: string): boolean {
@@ -399,4 +372,27 @@ export async function finishCallAfterSpeech(
   } finally {
     closeSockets();
   }
+}
+
+export function confirmsIdentity(text: string): boolean {
+  const answer = text.trim().toLowerCase().replace(/[,.!?।]+/gu, ' ').trim().replace(/\s+/g, ' ');
+  return /^(?:yes|yes speaking|speaking|yes that'?s me|this is me|हो|होय|हो मीच|मीच|(?:हो )?(?:मी )?बोलत (?:आहे|आहे मी)|(?:हो )?(?:मी )?बोलतोय|(?:हो )?(?:मी )?बोलतेय|हाँ|हां|जी हाँ|जी हां|હા|ஆம்|ஆமாம்|అవును|ಹೌದು|হ্যাঁ)$/u.test(answer);
+}
+
+export function contactRequest(text: string): 'optOut' | 'callback' | undefined {
+  if (/\b(?:never call|stop calling|remove me|opt[ -]?out|unsubscribe|do not call again|don't call again)\b|पुन्हा (?:फोन|कॉल) करू नका|कधीही (?:फोन|कॉल) करू नका|फिर मत/i.test(text)) return 'optOut';
+  if (/\bcall (?:me )?(?:back|later|tomorrow|tonight|this evening)\b|(?:नंतर|उद्या|संध्याकाळी|दुपारी|सकाळी|पुन्हा)\s*(?:फोन|कॉल)?\s*करा|(?:बाद में|कल)\s*(?:फोन|कॉल)?\s*कर(?:ना|ें|ो)/i.test(text)) return 'callback';
+  if (/\b(?:don't call|do not call)\s+(?:me )?(?:right )?now\b|(?:आत्ता|आता|अभी)\s*(?:मला )?(?:फोन|कॉल) (?:करू नका|मत)/i.test(text)) return 'callback';
+  if (/^stop[.! ]*$|\b(?:don't call|do not call)\b|कॉल मत|फोन मत|बंद करो|फोन करू नका|कॉल करू नका|કૉલ ન કરો|કોલ ન કરો|அழைக்காதீர்கள்|மீண்டும் அழைக்காதீர்கள்|కాల్ చేయకండి|మళ్లీ కాల్ చేయకండి|ಕರೆ ಮಾಡಬೇಡಿ|ಮತ್ತೆ ಕರೆ ಮಾಡಬೇಡಿ|ফোন করবেন না|কল করবেন না/i.test(text.trim())) return 'optOut';
+  return undefined;
+}
+
+export function silenceReminder(language: string): string {
+  const messages: Record<string, string> = {
+    Marathi: 'हॅलो, माझा आवाज येतोय का?', Hindi: 'हेलो, मेरी आवाज़ आ रही है?',
+    Gujarati: 'હેલો, મારો અવાજ સંભળાય છે?', Tamil: 'ஹலோ, என் குரல் கேட்கிறதா?',
+    Telugu: 'హలో, నా మాట వినిపిస్తుందా?', Kannada: 'ಹಲೋ, ನನ್ನ ಧ್ವನಿ ಕೇಳಿಸುತ್ತಿದೆಯೇ?',
+    Bengali: 'হ্যালো, আমার কথা শুনতে পাচ্ছেন?',
+  };
+  return messages[language] ?? 'Hello, can you hear me?';
 }

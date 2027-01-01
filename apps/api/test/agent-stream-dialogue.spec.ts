@@ -18,7 +18,9 @@ import {
   finishCallAfterSpeech,
   InitialGreetingTranscriptGate,
   invalidateSpeechGeneration,
-  InterruptedSpeechTracker,
+  confirmsIdentity,
+  contactRequest,
+  silenceReminder,
   isEchoLikeOrTooShortTranscript,
   isGreetingOnlyTranscript,
   isTranscriptAcceptable,
@@ -94,7 +96,7 @@ describe('AgentStream transcript turns', () => {
     });
 
     detector.speechStarted(aiSpeaking);
-    jest.advanceTimersByTime(2499);
+    jest.advanceTimersByTime(399);
     expect(generation).toBe(4);
     expect(clearAudio).not.toHaveBeenCalled();
 
@@ -118,7 +120,7 @@ describe('AgentStream transcript turns', () => {
     expect(isTranscriptAcceptable('yes', 0.9, 'en-IN')).toBe(true);
   });
 
-  it('starts with the account reminder instead of asking the customer to confirm identity', () => {
+  it('asks for identity without disclosing the account balance', () => {
     const opening = buildCallOpeningText({
       customerName: 'Bhushan Dhammrakshit',
       businessName: 'Bhaskar Ayurvedic',
@@ -128,10 +130,10 @@ describe('AgentStream transcript turns', () => {
     });
 
     expect(opening).toContain('Bhushan');
-    expect(opening).toContain('2000');
-    expect(opening).toContain('4 दिवसांपासून');
-    expect(opening).toContain('कधीपर्यंत');
-    expect(opening).not.toContain('बोलत आहे का?');
+    expect(opening).toContain('मी दिव्या');
+    expect(opening).not.toContain('2000');
+    expect(opening).not.toContain('थकबाकी');
+    expect(opening).toContain('बोलत आहात का?');
   });
 
   it('splits the Marathi opening into the requested identity and follow-up utterances', () => {
@@ -141,7 +143,7 @@ describe('AgentStream transcript turns', () => {
       language: 'Marathi',
       pendingAmount: '2000',
     })).toEqual({
-      identity: 'नमस्कार Bhushanजी, मी Bhaskar Ayurvedic मधून बोलत आहे.',
+      identity: 'नमस्कार, मी दिव्या, Bhaskar Ayurvedicच्या वतीने बोलत आहे. Bhushanजी बोलत आहात का?',
       followUp: expect.stringContaining('2000'),
     });
   });
@@ -391,20 +393,30 @@ describe('Payment promise parsing and turn limits', () => {
     expect(advanceUnproductiveTurns(turns, true)).toBe(0);
   });
 
-  it('ignores short interruptions and accepts speech at or above 2.5 seconds', () => {
-    const tracker = new InterruptedSpeechTracker();
-    tracker.onSpeechStarted(true);
-    expect(tracker.shouldDeferTranscript()).toBe(true);
-    expect(tracker.onSpeechEnded(2499)).toBe(true);
-    expect(tracker.shouldIgnoreTranscript()).toBe(true);
-    expect(tracker.shouldDeferTranscript()).toBe(false);
+  it.each(['हो', 'नाही.', 'उद्या', 'आज', 'Okay', 'मी पैसे भरले आहेत.'])(
+    'recognizes a short answer regardless of interruption duration: %s', (text) => {
+      expect(isTranscriptAcceptable(text, 0.95, 'mr-IN')).toBe(true);
+    },
+  );
 
-    tracker.onSpeechStarted(false);
-    expect(tracker.shouldIgnoreTranscript()).toBe(false);
+  it('requires an affirmative identity answer', () => {
+    for (const answer of ['हो.', 'हो, मी बोलतोय', 'Yes, speaking']) expect(confirmsIdentity(answer)).toBe(true);
+    for (const answer of ['', 'Hello', 'नाही', 'हो, पण मी त्याचा भाऊ आहे', 'Who is calling?']) {
+      expect(confirmsIdentity(answer)).toBe(false);
+    }
+  });
 
-    tracker.onSpeechStarted(true);
-    expect(tracker.onSpeechEnded(2500)).toBe(false);
-    expect(tracker.shouldIgnoreTranscript()).toBe(false);
+  it('distinguishes callback requests from opt-outs', () => {
+    expect(contactRequest('आत्ता फोन करू नका, संध्याकाळी करा.')).toBe('callback');
+    expect(contactRequest("Don't call me now, call me tomorrow")).toBe('callback');
+    expect(contactRequest('मला फोन करू नका.')).toBe('optOut');
+    expect(contactRequest('Stop calling me')).toBe('optOut');
+    expect(contactRequest('Stop for a second')).toBeUndefined();
+    expect(contactRequest('उद्या पैसे भरतो')).toBeUndefined();
+  });
+
+  it('checks the connection after silence', () => {
+    expect(silenceReminder('Marathi')).toBe('हॅलो, माझा आवाज येतोय का?');
   });
 
   it('reminds once after silence, ends after the next silence, and resets after speech', () => {
